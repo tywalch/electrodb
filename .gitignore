@@ -71,8 +71,6 @@ typings/
 .yarn-integrity
 
 # dotenv environment variables file
-.env
-.env.test
 
 # parcel-bundler cache (https://parceljs.org/)
 .cache
@@ -91,7 +89,6 @@ dist
 # public
 
 # vscode
-.vscode
 
 # vuepress build output
 .vuepress/dist
@@ -110,3 +107,4 @@ dist
 
 playground/bundle.js
 test/debug.ts
+config.bat

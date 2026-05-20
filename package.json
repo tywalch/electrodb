@@ -4,8 +4,8 @@
   "description": "A library to more easily create and interact with multiple entities and heretical relationships in dynamodb",
   "main": "index.js",
   "scripts": {
-    "build": "sh buildbrowser.sh",
-    "build:browser": "browserify playground/browser.js -o playground/bundle.js",
+    "build": "node init && sh buildbrowser.sh",
+    "build:browser": "node init && browserify playground/browser.js -o playground/bundle.js",
     "test": "./test.sh",
     "test:ci": "npm install && npm test",
     "test:run": "npm run test:types && npm run test:init && npm run test:unit",
