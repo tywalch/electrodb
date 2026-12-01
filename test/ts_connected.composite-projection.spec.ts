@@ -487,4 +487,56 @@ describe("composite index projection tests", () => {
       expect(item.email).to.be.undefined;
     });
   });
+
+  describe("removing a composite index attribute", () => {
+    it("should not add an empty key name to the REMOVE clause", () => {
+      const params = entity
+        .patch({ tenantId, status: "active" })
+        .remove(["age"])
+        .params();
+
+      expect(Object.values(params.ExpressionAttributeNames)).to.not.include("");
+    });
+
+    it("should remove an attribute used only by a composite index", async () => {
+      const removeTenantId = uuid();
+      await entity
+        .put({ tenantId: removeTenantId, status: "active", age: 40 })
+        .go();
+
+      await entity
+        .patch({ tenantId: removeTenantId, status: "active" })
+        .remove(["age"])
+        .go();
+
+      const { data } = await entity
+        .get({ tenantId: removeTenantId, status: "active" })
+        .go();
+      expect(data?.age).to.be.undefined;
+    });
+
+    it("should still remove a standard index key when its attribute is also used by a composite index", async () => {
+      const removeTenantId = uuid();
+      await entity
+        .put({
+          tenantId: removeTenantId,
+          status: "active",
+          email: `${uuid()}@test.com`,
+        })
+        .go();
+
+      await entity
+        .patch({ tenantId: removeTenantId, status: "active" })
+        .remove(["email"])
+        .go();
+
+      const result = await entity
+        .get({ tenantId: removeTenantId, status: "active" })
+        .go({ data: "raw" });
+      const rawItem = (result.data as any)?.Item;
+      expect(rawItem).to.include({ tenantId: removeTenantId });
+      expect(rawItem).to.not.have.property("email");
+      expect(rawItem).to.not.have.property("gsi5sk");
+    });
+  });
 });
