@@ -61,3 +61,40 @@ describe("removeFixings", () => {
     expect(output).to.equal(input);
   });
 });
+
+describe("getInstanceType", () => {
+  const { getInstanceType } = require("../src/util");
+  const { Entity } = require("../src/entity");
+  const { Service } = require("../src/service");
+  const { ElectroInstanceTypes } = require("../src/types");
+  const model = {
+    model: {
+      service: "instanceTypeService",
+      entity: "instanceTypeEntity",
+      version: "1",
+    },
+    attributes: {
+      id: { type: "string" },
+    },
+    indexes: {
+      record: {
+        pk: { field: "pk", composite: ["id"] },
+        sk: { field: "sk", composite: [] },
+      },
+    },
+  };
+
+  it("should identify models, entities and services", () => {
+    const entity = new Entity(model, { table: "electro" });
+    const service = new Service({ entity }, { table: "electro" });
+    expect(getInstanceType(model)).to.equal(ElectroInstanceTypes.model);
+    expect(getInstanceType(entity)).to.equal(ElectroInstanceTypes.entity);
+    expect(getInstanceType(service)).to.equal(ElectroInstanceTypes.service);
+  });
+
+  it("should return an empty string for anything else", () => {
+    expect(getInstanceType({})).to.equal("");
+    expect(getInstanceType(undefined)).to.equal("");
+    expect(getInstanceType({ not: "a model" })).to.equal("");
+  });
+});

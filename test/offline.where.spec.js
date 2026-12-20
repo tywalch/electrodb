@@ -258,3 +258,61 @@ describe("Offline Where", () => {
     });
   });
 });
+
+describe("Where and filter clauses on entities without model filters", () => {
+  const makeEntity = (entity, attribute) =>
+    new Entity(
+      {
+        model: { service: "clauseService", entity, version: "1" },
+        attributes: {
+          id: { type: "string" },
+          [attribute]: { type: "string" },
+        },
+        indexes: {
+          record: {
+            pk: { field: "pk", composite: ["id"] },
+            sk: { field: "sk", composite: [] },
+          },
+        },
+      },
+      { table: "electro" },
+    );
+
+  it("should build each entity's where and filter expressions from its own attributes", () => {
+    const first = makeEntity("first", "color");
+    const second = makeEntity("second", "size");
+
+    const firstWhere = first
+      .query.record({ id: "1" })
+      .where(({ color }, { eq }) => eq(color, "red"))
+      .params();
+    const secondWhere = second
+      .query.record({ id: "1" })
+      .where(({ size }, { eq }) => eq(size, "large"))
+      .params();
+    expect(firstWhere.FilterExpression).to.equal("#color = :color0");
+    expect(firstWhere.ExpressionAttributeNames["#color"]).to.equal("color");
+    expect(secondWhere.FilterExpression).to.equal("#size = :size0");
+    expect(secondWhere.ExpressionAttributeNames["#size"]).to.equal("size");
+
+    const firstFilter = first
+      .query.record({ id: "1" })
+      .filter(({ color }) => color.eq("blue"))
+      .params();
+    const secondFilter = second
+      .query.record({ id: "1" })
+      .filter(({ size }) => size.eq("small"))
+      .params();
+    expect(firstFilter.FilterExpression).to.equal("#color = :color0");
+    expect(firstFilter.ExpressionAttributeValues[":color0"]).to.equal("blue");
+    expect(secondFilter.FilterExpression).to.equal("#size = :size0");
+    expect(secondFilter.ExpressionAttributeValues[":size0"]).to.equal("small");
+
+    expect(() =>
+      first.query
+        .record({ id: "1" })
+        .where(({ size }, { eq }) => eq(size, "x"))
+        .params(),
+    ).to.throw();
+  });
+});
