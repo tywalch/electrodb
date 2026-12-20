@@ -155,6 +155,56 @@ describe("Entity", () => {
       "No client defined on model or provided in query options - For more detail on this error reference: https://electrodb.dev/en/reference/errors/#no-client-defined-on-model",
     );
   });
+  describe("validateModel option", () => {
+    const makeModel = (hidden) => ({
+      model: {
+        service: "validateModelService",
+        entity: "validateModelEntity",
+        version: "1",
+      },
+      attributes: {
+        id: { type: "string" },
+        name: { type: "string", hidden },
+      },
+      indexes: {
+        record: {
+          pk: { field: "pk", composite: ["id"] },
+          sk: { field: "sk", composite: [] },
+        },
+      },
+    });
+
+    it("should validate the model against the model schema by default", () => {
+      expect(() => new Entity(makeModel("yes"), { table })).to.throw(
+        "instance.attributes.name.hidden is not of a type(s) boolean - For more detail on this error reference: https://electrodb.dev/en/reference/errors/#invalid-model",
+      );
+      expect(
+        () => new Entity(makeModel("yes"), { table, validateModel: true }),
+      ).to.throw("instance.attributes.name.hidden is not of a type(s) boolean");
+    });
+
+    it("should skip the model schema validation when validateModel is false", () => {
+      expect(
+        () => new Entity(makeModel("yes"), { table, validateModel: false }),
+      ).to.not.throw();
+    });
+
+    it("should build the same entity whether or not the model is validated", () => {
+      const validated = new Entity(makeModel(false), { table });
+      const unvalidated = new Entity(makeModel(false), {
+        table,
+        validateModel: false,
+      });
+      expect(unvalidated.get({ id: "abc" }).params()).to.deep.equal(
+        validated.get({ id: "abc" }).params(),
+      );
+      expect(
+        unvalidated.update({ id: "abc" }).set({ name: "def" }).params(),
+      ).to.deep.equal(
+        validated.update({ id: "abc" }).set({ name: "def" }).params(),
+      );
+    });
+  });
   describe("Schema validation", () => {
     let MallStores = new Entity(schema);
     describe("skipping values if they at least result in a partial sort key", () => {
