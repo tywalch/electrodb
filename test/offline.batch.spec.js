@@ -162,6 +162,59 @@ let records = [
   },
 ];
 
+describe("BatchGet", () => {
+  const entity = new Entity(
+    {
+      model: {
+        service: "batchGetService",
+        entity: "batchGetEntity",
+        version: "1",
+      },
+      attributes: {
+        id: { type: "string", field: "storeLocationId" },
+        sector: { type: "string" },
+        rent: { type: "string" },
+        unit: { type: "string", field: "unitId" },
+      },
+      indexes: {
+        store: {
+          pk: { field: "pk", composite: ["sector"] },
+          sk: { field: "sk", composite: ["id"] },
+        },
+      },
+    },
+    { table: "electro" },
+  );
+
+  it("Should project the requested attributes once for the batch and request only each item's key", () => {
+    const params = entity
+      .get([
+        { sector: "A", id: "1" },
+        { sector: "B", id: "2" },
+      ])
+      .params({ attributes: ["rent", "unit"] });
+    expect(params).to.deep.equal([
+      {
+        RequestItems: {
+          electro: {
+            ExpressionAttributeNames: {
+              "#pk": "pk",
+              "#sk": "sk",
+              "#rent": "rent",
+              "#unitId": "unitId",
+            },
+            ProjectionExpression: "#pk, #sk, #rent, #unitId",
+            Keys: [
+              { pk: "$batchgetservice#sector_a", sk: "$batchgetentity_1#id_1" },
+              { pk: "$batchgetservice#sector_b", sk: "$batchgetentity_1#id_2" },
+            ],
+          },
+        },
+      },
+    ]);
+  });
+});
+
 describe("BatchWrite", () => {
   describe("batchPut", () => {
     it("Should create params", () => {

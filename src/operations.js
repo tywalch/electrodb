@@ -129,14 +129,29 @@ class AttributeOperationProxy {
       attributes,
       operations,
     };
-    this.attributes = AttributeOperationProxy.buildAttributes(
-      builder,
-      attributes,
-    );
-    this.operations = AttributeOperationProxy.buildOperations(
-      builder,
-      operations,
-    );
+    this.builder = builder;
+  }
+
+  // Built on first use: every query state (and every item of a batch) creates
+  // an update proxy, but most operations never read these.
+  get attributes() {
+    if (this._attributes === undefined) {
+      this._attributes = AttributeOperationProxy.buildAttributes(
+        this.builder,
+        this.ref.attributes,
+      );
+    }
+    return this._attributes;
+  }
+
+  get operations() {
+    if (this._operations === undefined) {
+      this._operations = AttributeOperationProxy.buildOperations(
+        this.builder,
+        this.ref.operations,
+      );
+    }
+    return this._operations;
   }
 
   invokeCallback(op, ...params) {

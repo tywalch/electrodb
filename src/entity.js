@@ -2300,10 +2300,13 @@ class Entity {
     // make this cleaner :(
     delete userDefinedParams.TableName;
 
+    // Only each item's Key is used below; the projection above already covers
+    // the whole batch, so it is not rebuilt for every item.
+    const keyConfig = { ...config, attributes: [] };
     let records = [];
     for (let itemState of state.subStates) {
       let method = itemState.query.method;
-      let params = this._params(itemState, config);
+      let params = this._params(itemState, keyConfig);
       if (method === MethodTypes.get) {
         let { Key } = params;
         records.push(Key);
