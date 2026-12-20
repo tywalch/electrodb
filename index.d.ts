@@ -5490,6 +5490,14 @@ export type EntityConfiguration = {
     version?: string;
   };
   ignoreOwnership?: boolean;
+  /**
+   * Set to `false` to skip checking the model against ElectroDB's model JSON
+   * schema when the entity is constructed. Intended for models that are
+   * already known to be valid (for example, covered by tests); an invalid
+   * model will then fail later and with a less descriptive error.
+   * Defaults to `true`.
+   */
+  validateModel?: boolean;
 };
 
 export class Entity<

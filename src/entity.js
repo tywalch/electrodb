@@ -57,7 +57,9 @@ class Entity {
       listeners: this.config.listeners,
     });
     this.eventManager.add(this.config.logger);
-    this._validateModel(model);
+    if (this.config.validateModel !== false) {
+      this._validateModel(model);
+    }
     this.version = EntityVersions.v1;
     this.model = this._parseModel(model, this.config);
     /** start beta/v1 condition **/

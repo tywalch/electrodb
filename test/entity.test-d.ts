@@ -4,8 +4,9 @@ import {
   CustomAttributeType,
   EntityRecord,
   EntityItem,
+  EntityConfiguration,
 } from "../";
-import { expectType } from "tsd";
+import { expectType, expectAssignable, expectNotAssignable } from "tsd";
 
 const troubleshoot = <Params extends any[], Response>(
   fn: (...params: Params) => Response,
@@ -315,3 +316,6 @@ expectType<Promise<{
   } | null>;
   unprocessed: { attr1: string; attr2: string; }[];
 }>>(magnify(batchGetWithAttributesPreserve));
+expectAssignable<EntityConfiguration>({ validateModel: false });
+expectAssignable<EntityConfiguration>({ table: "table", validateModel: true });
+expectNotAssignable<EntityConfiguration>({ validateModel: "false" });
