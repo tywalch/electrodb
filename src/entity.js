@@ -48,6 +48,10 @@ const ImpactedIndexTypeSource = {
   provided: "provided",
 };
 
+// Chain clauses shared by every entity without model filters; see
+// Entity#_injectFilterAndWhereClauses.
+let sharedInjectedClauses;
+
 class Entity {
   constructor(model, config = {}) {
     this.config = c.normalizeConfig(config);
@@ -71,13 +75,7 @@ class Entity {
       this.model.schema.attributes,
       FilterOperations,
     );
-    this._clausesWithFilters = this._filterBuilder.injectFilterClauses(
-      clauses,
-      this.model.filters,
-    );
-    this._clausesWithFilters = this._whereBuilder.injectWhereClauses(
-      this._clausesWithFilters,
-    );
+    this._clausesWithFilters = this._injectFilterAndWhereClauses();
 
     this.query = {};
     for (let accessPattern in this.model.indexes) {
@@ -1457,6 +1455,39 @@ class Entity {
     }
     return current;
   }
+  /**
+   * Returns the entity's chain clauses with its filter and where clauses
+   * injected. Without model filters the result has the same shape for every
+   * entity, so it is built once and shared; each entity only gets its own
+   * `filter` and `where` actions, which close over its own builders.
+   */
+  _injectFilterAndWhereClauses() {
+    const filters = this.model.filters;
+    if (filters && Object.keys(filters).length) {
+      return this._whereBuilder.injectWhereClauses(
+        this._filterBuilder.injectFilterClauses(clauses, filters),
+      );
+    }
+    if (!sharedInjectedClauses) {
+      sharedInjectedClauses = this._whereBuilder.injectWhereClauses(
+        this._filterBuilder.injectFilterClauses(clauses, filters),
+      );
+    }
+    return {
+      ...sharedInjectedClauses,
+      filter: {
+        ...sharedInjectedClauses.filter,
+        action: (entity, state, fn) =>
+          this._filterBuilder.buildClause(fn)(entity, state),
+      },
+      where: {
+        ...sharedInjectedClauses.where,
+        action: (entity, state, fn) =>
+          this._whereBuilder.buildClause(fn)(entity, state),
+      },
+    };
+  }
+
   /* istanbul ignore next */
   _makeChain(index = TableIndex, clauses, rootClause, options = {}) {
     let state = new ChainState({
