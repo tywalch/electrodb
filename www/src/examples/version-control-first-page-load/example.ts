@@ -9,6 +9,11 @@ type OwnedItems = {
   users: EntityItem<typeof users>[];
 };
 
+type OwnedPage = {
+  data: OwnedItems;
+  cursor: string | null;
+};
+
 export async function getOwnedItems(username: string) {
   const results: OwnedItems = {
     issues: [],
@@ -17,16 +22,19 @@ export async function getOwnedItems(username: string) {
     users: [],
   };
 
-  let next = null;
+  let cursor: string | null = null;
 
   do {
-    const { cursor, data } = await store.collections.owned({ username }).go();
-    results.issues = results.issues.concat(data.issues);
-    results.pullRequests = results.pullRequests.concat(data.pullRequests);
-    results.repositories = results.repositories.concat(data.repositories);
-    results.users = results.users.concat(data.users);
-    next = cursor;
-  } while (next !== null);
+    // pass the cursor from the previous page to continue where it left off
+    const page: OwnedPage = await store.collections
+      .owned({ username })
+      .go({ cursor });
+    results.issues = results.issues.concat(page.data.issues);
+    results.pullRequests = results.pullRequests.concat(page.data.pullRequests);
+    results.repositories = results.repositories.concat(page.data.repositories);
+    results.users = results.users.concat(page.data.users);
+    cursor = page.cursor;
+  } while (cursor !== null);
 
   return results;
 }

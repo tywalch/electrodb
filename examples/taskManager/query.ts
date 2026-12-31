@@ -78,8 +78,36 @@ async function query() {
   );
 
   // CreateEntityItem< typeof YOUR_ENTITY > is exported to help you type items as they are used for creation
-  function createNewTask(item: CreateTaskItem) {
-    return taskManager.entities.task.put(item).go();
+  // `create` only writes when the task does not already exist, so two callers
+  // can never silently overwrite one another.
+  async function createNewTask(item: CreateTaskItem) {
+    const { rejected, data } = await taskManager.entities.task
+      .create(item)
+      .go({ returnOnConditionCheckFailure: true });
+
+    return rejected
+      ? { created: false as const }
+      : { created: true as const, task: data };
+  }
+
+  type ReassignTaskOptions = {
+    taskName: string;
+    project: string;
+    status: "open" | "in-progress" | "closed";
+    employee: string;
+  };
+
+  // The assignee is not part of the task's primary key, so a task can be
+  // handed to someone else in place. `employee` is part of several secondary
+  // index keys, which ElectroDB rebuilds; `composite` supplies the unchanged
+  // `status` those keys are also made from (and asserts it still matches).
+  function reassignTask(options: ReassignTaskOptions) {
+    const { taskName, project, status, employee } = options;
+    return taskManager.entities.task
+      .patch({ taskName, project })
+      .set({ employee })
+      .composite({ status })
+      .go();
   }
 }
 

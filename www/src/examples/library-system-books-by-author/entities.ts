@@ -61,8 +61,9 @@ export const book = new Entity(
       service: "library",
     },
     attributes: {
-      bookId: {
+      isbn: {
         type: "string",
+        required: true,
       },
       bookTitle: {
         type: "string",
@@ -79,6 +80,7 @@ export const book = new Entity(
       releaseDate: {
         type: "string",
         required: true,
+        validate: /^\d{4}-\d{2}-\d{2}$/,
       },
       authorFirstName: {
         type: "string",
@@ -88,18 +90,79 @@ export const book = new Entity(
         type: "string",
         required: true,
       },
+    },
+    indexes: {
+      book: {
+        collection: ["detail"],
+        pk: {
+          field: "pk",
+          composite: ["isbn"],
+        },
+        sk: {
+          field: "sk",
+          composite: [],
+        },
+      },
+      author: {
+        collection: ["works"],
+        index: "gsi2pk-gsi2sk-index",
+        pk: {
+          field: "gsi2pk",
+          composite: ["authorLastName", "authorFirstName"],
+        },
+        sk: {
+          field: "gsi2sk",
+          composite: ["releaseDate"],
+        },
+      },
+      releases: {
+        collection: ["titles"],
+        index: "gsi3pk-gsi3sk-index",
+        pk: {
+          field: "gsi3pk",
+          composite: ["bookTitle"],
+        },
+        sk: {
+          field: "gsi3sk",
+          composite: ["releaseDate"],
+        },
+      },
+    },
+  },
+  { table: tableName },
+);
+
+// A copy is on loan when `loanEndDate` holds its due date, and on the shelf
+// when it holds this value. Dates (YYYY-MM-DD) sort before "AVAILABLE".
+export const COPY_IS_AVAILABLE = "AVAILABLE";
+
+export const copy = new Entity(
+  {
+    model: {
+      entity: "copy",
+      version: "1",
+      service: "library",
+    },
+    attributes: {
       isbn: {
         type: "string",
         required: true,
       },
-      loanStartDate: {
+      copyId: {
         type: "string",
-      },
-      loanEndDate: {
-        type: "string",
+        required: true,
       },
       memberId: {
         type: "string",
+      },
+      loanStartDate: {
+        type: "string",
+        validate: /^\d{4}-\d{2}-\d{2}$/,
+      },
+      loanEndDate: {
+        type: "string",
+        default: COPY_IS_AVAILABLE,
+        validate: /^(\d{4}-\d{2}-\d{2}|AVAILABLE)$/,
       },
     },
     indexes: {
@@ -111,7 +174,7 @@ export const book = new Entity(
         },
         sk: {
           field: "sk",
-          composite: ["bookId"],
+          composite: ["copyId"],
         },
       },
       loans: {
@@ -126,28 +189,15 @@ export const book = new Entity(
           composite: ["loanEndDate"],
         },
       },
-      author: {
-        collection: ["works"],
+      availability: {
         index: "gsi2pk-gsi2sk-index",
         pk: {
           field: "gsi2pk",
-          composite: ["authorLastName", "authorFirstName"],
+          composite: ["isbn"],
         },
         sk: {
           field: "gsi2sk",
           composite: ["loanEndDate"],
-        },
-      },
-      releases: {
-        collection: ["titles"],
-        index: "gsi3pk-gsi3sk-index",
-        pk: {
-          field: "gsi3pk",
-          composite: ["bookTitle"],
-        },
-        sk: {
-          field: "gsi3sk",
-          composite: ["releaseDate"],
         },
       },
     },

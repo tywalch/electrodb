@@ -29,6 +29,13 @@ export const Employee = new Entity(
       },
       salary: {
         type: "string",
+        // a fixed number of decimal places, and zero-padding within keys,
+        // makes salaries sort numerically when compared as strings
+        validate: /^\d+\.\d{2}$/,
+        padding: {
+          length: 10,
+          char: "0",
+        },
       },
       manager: {
         type: "string",
@@ -38,6 +45,21 @@ export const Employee = new Entity(
       },
       birthday: {
         type: "string",
+      },
+      // The month and day ("MM-DD") of `dateHired` and `birthday`, maintained
+      // by ElectroDB whenever the watched attribute is written. Birthdays and
+      // anniversaries recur every year, so they are matched without the year.
+      anniversary: {
+        type: "string",
+        hidden: true,
+        watch: ["dateHired"],
+        set: (_, { dateHired }) => dateHired?.slice(5),
+      },
+      birthdayMonthDay: {
+        type: "string",
+        hidden: true,
+        watch: ["birthday"],
+        set: (_, { birthday }) => birthday?.slice(5),
       },
     },
     indexes: {

@@ -1,10 +1,10 @@
 import { store } from "./service";
-import { IsNotTicket } from "./types";
+import { NoTicketNumber } from "./types";
 
 export async function getSubscribed(
   repoOwner: string,
   repoName: string,
-  ticketNumber: string = IsNotTicket,
+  ticketNumber: number = NoTicketNumber,
 ) {
   return store.collections
     .subscribers({ repoOwner, repoName, ticketNumber })

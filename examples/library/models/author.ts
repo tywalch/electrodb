@@ -69,7 +69,7 @@ export function createMockAuthor(
 ): CreateAuthorItem {
   return {
     bio: faker.person.bio(),
-    birthday: faker.date.birthdate().toDateString(),
+    birthday: faker.date.birthdate().toISOString().slice(0, 10),
     authorLastName: faker.person.lastName(),
     authorFirstName: faker.person.firstName(),
     ...overrides,

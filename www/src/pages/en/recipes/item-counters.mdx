@@ -186,6 +186,14 @@ Once you have planned out your counter entity schema, you can use a DynamoDB tra
 
 <LiveExample name="item-counters-write-transaction" />
 
+A few details keep the counts honest:
+
+- **Increments use `upsert`**, so the first write creates the counter.
+- **Decrements use `patch` with a condition** that the count is greater than zero. A `patch` requires the counter to exist, so a decrement can never create a counter at `-1`.
+- **The removal verifies what is being counted.** The employee's `teamId` is stored on the employee item, and the `remove` is conditional on it matching the team counter being decremented. Without that check, a caller passing the wrong team would silently corrupt two counters.
+
+Because all of the operations are in one transaction, a failed condition cancels every write.
+
 ## Counting items on read
 You can count items on read by instructing DynamoDB to return counts instead of items. DynamoDB supports the `SELECT` operation, which allows you to specify whether you want to return items or counts. You can use the `SELECT` operation to return counts instead of items which will be faster to paginate than returning items.
 

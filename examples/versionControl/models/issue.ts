@@ -22,7 +22,11 @@ export const Issue = new Entity(
     },
     attributes: {
       issueNumber: {
-        type: "string",
+        type: "number",
+        padding: {
+          length: 7,
+          char: "0",
+        },
       },
       repoName: {
         type: "string",
@@ -39,7 +43,11 @@ export const Issue = new Entity(
         readOnly: true,
       },
       ticketNumber: {
-        type: "string",
+        type: "number",
+        padding: {
+          length: 7,
+          char: "0",
+        },
         readOnly: true,
         watch: ["issueNumber"],
         set: (_, { issueNumber }) => issueNumber,
@@ -131,7 +139,11 @@ export const IssueComment = new Entity(
     },
     attributes: {
       issueNumber: {
-        type: "string",
+        type: "number",
+        padding: {
+          length: 7,
+          char: "0",
+        },
       },
       commentId: {
         type: "string",
@@ -211,7 +223,7 @@ export const IssueComment = new Entity(
           field: "gsi2pk",
         },
         sk: {
-          composite: ["updatedAt", "replyViewed"],
+          composite: ["replyViewed", "updatedAt"],
           field: "gsi2sk",
         },
       },
@@ -229,10 +241,7 @@ export function createMockIssue(
 ): CreateIssueItem {
   return {
     body: faker.lorem.paragraph(),
-    issueNumber: faker.number
-      .int({ min: 1, max: 9000 })
-      .toString()
-      .padStart(4, "0"),
+    issueNumber: faker.number.int({ min: 1, max: 9000 }),
     repoName: `${faker.hacker.verb()}${faker.hacker.noun()}`,
     repoOwner: faker.internet.userName(),
     status: faker.helpers.arrayElement(["Open", "Closed"]),
@@ -255,10 +264,7 @@ export function createMockIssueComment(
     body: faker.lorem.sentences({ min: 1, max: 3 }),
     username: faker.internet.userName(),
     repoOwner: faker.internet.userName(),
-    issueNumber: faker.number
-      .int({ min: 1, max: 9000 })
-      .toString()
-      .padStart(4, "0"),
+    issueNumber: faker.number.int({ min: 1, max: 9000 }),
     repoName: `${faker.hacker.verb()}${faker.hacker.noun()}`,
     replyTo: faker.internet.userName(),
     ...overrides,

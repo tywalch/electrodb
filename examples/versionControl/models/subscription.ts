@@ -2,7 +2,7 @@
 import moment from "moment";
 import { faker } from "@faker-js/faker";
 import { Entity, CreateEntityItem, EntityItem } from "../../../";
-import { TicketTypes, IsNotTicket } from "./types";
+import { TicketTypes, IsNotTicket, NoTicketNumber } from "./types";
 import { table, client } from "../../common";
 
 const RepositorySubscription = "#";
@@ -28,21 +28,11 @@ export const Subscription = new Entity(
         required: true,
       },
       ticketNumber: {
-        type: "string",
-        default: () => IsNotTicket,
-        set: (ticketNumber) => {
-          if (ticketNumber === IsNotTicket) {
-            return RepositorySubscription;
-          } else {
-            return ticketNumber;
-          }
-        },
-        get: (ticketNumber) => {
-          if (ticketNumber === RepositorySubscription) {
-            return IsNotTicket;
-          } else {
-            return ticketNumber;
-          }
+        type: "number",
+        default: () => NoTicketNumber,
+        padding: {
+          length: 7,
+          char: "0",
         },
       },
       ticketType: {
@@ -128,10 +118,7 @@ export function createMockSubscription(
     repoOwner: faker.internet.userName(),
     ticketType: faker.helpers.arrayElement(["Issue", "PullRequest"]),
     username: faker.internet.userName(),
-    ticketNumber: faker.number
-      .int({ min: 1, max: 9000 })
-      .toString()
-      .padStart(4, "0"),
+    ticketNumber: faker.number.int({ min: 1, max: 9000 }),
     ...overrides,
   };
 }

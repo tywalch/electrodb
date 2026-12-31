@@ -1,11 +1,6 @@
-import { book } from "./entities";
+import { copy, COPY_IS_AVAILABLE } from "./entities";
 
-const BOOK_IS_AVAILABLE = "AVAILABLE";
-
-const { data, cursor } = await book.query
-  .author({
-    authorLastName: "king",
-    authorFirstName: "stephen",
-  })
-  .lt({ loanEndDate: BOOK_IS_AVAILABLE })
+const { data, cursor } = await copy.query
+  .availability({ isbn: "9783453435773" })
+  .lt({ loanEndDate: COPY_IS_AVAILABLE })
   .go();

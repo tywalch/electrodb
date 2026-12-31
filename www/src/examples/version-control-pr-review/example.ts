@@ -11,5 +11,5 @@ export async function reviewPullRequest(
 await reviewPullRequest({
   repoOwner: "tywalch",
   repoName: "electrodb",
-  pullRequestNumber: "414"
+  pullRequestNumber: 414
 });

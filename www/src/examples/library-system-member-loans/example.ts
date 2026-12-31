@@ -1,3 +1,3 @@
-import { book } from "./entities";
+import { copy } from "./entities";
 
-const { data, cursor } = await book.query.loans({ memberId: "0000001" }).go();
+const { data, cursor } = await copy.query.loans({ memberId: "0000001" }).go();

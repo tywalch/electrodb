@@ -30,6 +30,10 @@ export const TicketTypes = [
   IsNotTicket,
 ] as const;
 
+// Repository-level subscriptions are not tied to an issue or pull request.
+// Ticket numbers are allocated starting at 1, so 0 is never a real ticket.
+export const NoTicketNumber = 0;
+
 export const NotYetViewed = "#";
 
 export type SubscriptionTypes = (typeof TicketTypes)[number];

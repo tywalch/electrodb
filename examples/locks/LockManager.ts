@@ -28,6 +28,10 @@ export function createLockEntity(options: CreateLockEntityOptions) {
           type: "number",
           required: true,
         },
+        // counts how many times this lock has been acquired
+        version: {
+          type: "number",
+        },
       },
       indexes: {
         lock: {
@@ -51,8 +55,8 @@ type CreateLockEntityResponse = ReturnType<typeof createLockEntity>;
 // Personal preference, I like to size down large types whenever possible. This allows me to be explicit about what I need from the Entity and limit my exposure to [normal] churn cause by typing changes.
 export type LockEntity = {
   get: CreateLockEntityResponse["get"];
-  delete: CreateLockEntityResponse["delete"];
   upsert: CreateLockEntityResponse["upsert"];
+  patch: CreateLockEntityResponse["patch"];
 };
 
 export interface ConditionalCheckFailedException {
@@ -80,11 +84,25 @@ export type CreateLockItemOptions = {
   ttl: number;
 };
 
+export type ExtendLockItemOptions = {
+  keyId: string;
+  targetId: string;
+  ttl: number;
+};
+
 export type GetLockItemOptions = {
   targetId: string;
 };
 
 export type LockItem = {
+  keyId: string;
+  targetId: string;
+  expiresAt: number;
+  fencingToken: number;
+};
+
+// What is stored for a lock, whoever holds it
+export type LockStateItem = {
   keyId: string;
   targetId: string;
   expiresAt: number;
@@ -94,7 +112,9 @@ export type LockItem = {
 export interface LockManager {
   removeLockItem: (options: RemoveLockItemOptions) => Promise<boolean>;
   createLockItem: (options: CreateLockItemOptions) => Promise<LockItem | null>;
-  getLockItem: (options: GetLockItemOptions) => Promise<LockItem | null>;
+  // resolves with the new expiration, or null if the lock is no longer held by this key
+  extendLockItem: (options: ExtendLockItemOptions) => Promise<number | null>;
+  getLockItem: (options: GetLockItemOptions) => Promise<LockStateItem | null>;
 }
 
 type ElectroLockManagerOptions = {
@@ -114,8 +134,12 @@ export class ElectroLockManager implements LockManager {
   async removeLockItem(options: RemoveLockItemOptions): Promise<boolean> {
     const { keyId, targetId } = options;
     try {
+      // Releasing expires the lock rather than deleting it: the item (and its
+      // `version`) must outlive the lock so that fencing tokens only ever
+      // increase for a given target.
       await this.lockEntity
-        .delete({ targetId })
+        .patch({ targetId })
+        .set({ expiresAt: 0 })
         .where((a, { eq }) => eq(a.keyId, keyId))
         .where((a, { gte }) => gte(a.expiresAt, Date.now()))
         .go({ originalErr: true });
@@ -139,8 +163,12 @@ export class ElectroLockManager implements LockManager {
     const expiresAt = ttl + now;
 
     try {
-      await this.lockEntity
+      // The condition and the write are a single atomic operation, so only
+      // one caller can take a free (or expired) lock. The same write bumps
+      // `version`, and "all_new" returns the value this caller was given.
+      const { data } = await this.lockEntity
         .upsert({ targetId, expiresAt, keyId })
+        .add({ version: 1 })
         .where(
           (a, { notExists, lt }) => `
           ${lt(a.expiresAt, now)} OR ${notExists(a.keyId)}
@@ -148,7 +176,7 @@ export class ElectroLockManager implements LockManager {
         )
         .go({ originalErr: true, response: "all_new" });
 
-      return { keyId, expiresAt, targetId };
+      return { keyId, expiresAt, targetId, fencingToken: data.version ?? 0 };
     } catch (err: unknown) {
       if (isConditionalCheckFailedException(err)) {
         return null;
@@ -157,7 +185,32 @@ export class ElectroLockManager implements LockManager {
     }
   }
 
-  async getLockItem(options: GetLockItemOptions): Promise<LockItem | null> {
+  async extendLockItem(options: ExtendLockItemOptions): Promise<number | null> {
+    const { keyId, targetId, ttl } = options;
+    const now = Date.now();
+    const expiresAt = ttl + now;
+
+    try {
+      // only the current holder can extend, and only before the lock expires
+      await this.lockEntity
+        .patch({ targetId })
+        .set({ expiresAt })
+        .where((a, { eq }) => eq(a.keyId, keyId))
+        .where((a, { gte }) => gte(a.expiresAt, now))
+        .go({ originalErr: true });
+
+      return expiresAt;
+    } catch (err: unknown) {
+      if (isConditionalCheckFailedException(err)) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async getLockItem(
+    options: GetLockItemOptions,
+  ): Promise<LockStateItem | null> {
     const { targetId } = options;
     const { data } = await this.lockEntity.get({ targetId }).go();
     return data;

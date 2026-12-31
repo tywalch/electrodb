@@ -3,7 +3,7 @@ import { store } from "./service";
 export async function approvePullRequest(
   repoOwner: string,
   repoName: string,
-  pullRequestNumber: string,
+  pullRequestNumber: number,
   username: string,
 ) {
   return store.entities.pullRequests
@@ -21,4 +21,4 @@ export async function approvePullRequest(
     .then(({ rejected }) => !rejected);
 }
 
-await approvePullRequest("tywalch", "electrodb", "414", "sparky");
+await approvePullRequest("tywalch", "electrodb", 414, "sparky");

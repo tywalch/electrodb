@@ -73,6 +73,13 @@ const Employee = new Entity({
     },
     salary: {
       type: "string",
+      // a fixed number of decimal places, and zero-padding within keys,
+      // makes salaries sort numerically when compared as strings
+      validate: /^\d+\.\d{2}$/,
+      padding: {
+        length: 10,
+        char: "0",
+      },
     },
     manager: {
       type: "string",
@@ -82,6 +89,21 @@ const Employee = new Entity({
     },
     birthday: {
       type: "string",
+    },
+    // The month and day ("MM-DD") of `dateHired` and `birthday`, maintained
+    // by ElectroDB whenever the watched attribute is written. Birthdays and
+    // anniversaries recur every year, so they are matched without the year.
+    anniversary: {
+      type: "string",
+      hidden: true,
+      watch: ["dateHired"],
+      set: (_, { dateHired }) => dateHired?.slice(5),
+    },
+    birthdayMonthDay: {
+      type: "string",
+      hidden: true,
+      watch: ["birthday"],
+      set: (_, { birthday }) => birthday?.slice(5),
     },
   },
   indexes: {
@@ -318,7 +340,7 @@ Returns the following:
       office: "big cat rescue",
       title: "owner",
       team: "cool cats and kittens",
-      salary: "1,000,000",
+      salary: "1000000.00",
       manager: "",
       dateHired: "1992-11-04",
       birthday: "1961-06-06",
@@ -357,7 +379,7 @@ Returns the following:
       office: "big cat rescue",
       title: "owner",
       team: "cool cats and kittens",
-      salary: "1,000,000",
+      salary: "1000000.00",
       manager: "",
       dateHired: "1992-11-04",
       birthday: "1961-06-06",
@@ -452,6 +474,8 @@ Returns the following:
 
 Fulfilling [Requirement #6](#employee-app-requirements).
 
+Salaries are stored as strings with two decimal places, and the `salary` attribute defines [padding](/en/modeling/attributes#padding) so that ElectroDB zero-pads the value when it builds keys and queries. This keeps the string comparison used by sort keys in numeric order (`"950.00"` before `"1050.00"`).
+
 <LiveExample name="human-resources-employee-salaries" />
 
 Returns the following:
@@ -479,6 +503,8 @@ Returns the following:
 ### Find employee birthdays or anniversaries
 
 Fulfilling [Requirement #7](#employee-app-requirements).
+
+Birthdays and work anniversaries recur every year, so they are matched on month and day only. The hidden `birthdayMonthDay` and `anniversary` attributes are derived from `birthday` and `dateHired` using [attribute watching](/en/modeling/attributes#attribute-watching), and the query filters on those.
 
 <LiveExample name="human-resources-employee-birthdays" />
 

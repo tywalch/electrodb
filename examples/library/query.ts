@@ -3,28 +3,13 @@ import {
   library,
   Author,
   Book,
+  Copy,
   Genre,
   Member,
-  BOOK_IS_AVAILABLE,
-  BookItem,
+  COPY_IS_AVAILABLE,
 } from "./models";
 
-// get all copies of books by the authors last name
-
-type GetCopiesByAuthorOptions = {
-  authorFirstName: string;
-  authorLastName: string;
-  cursor?: string | null;
-};
-
-async function getCopiesByAuthor(options: GetCopiesByAuthorOptions) {
-  const { authorFirstName, authorLastName, cursor } = options;
-  return Book.query.author({ authorFirstName, authorLastName, cursor }).go();
-}
-
-// this same query can be used to get unique books (instead
-// of individual copies) because this entity is denormalized
-// and contains all data about the book itself
+// get all books by an author's full name, ordered by release date
 
 type GetBooksByAuthorOptions = {
   authorFirstName: string;
@@ -34,28 +19,10 @@ type GetBooksByAuthorOptions = {
 
 async function getBooksByAuthor(options: GetBooksByAuthorOptions) {
   const { authorFirstName, authorLastName, cursor } = options;
-  const seen = new Set<string>();
-  const copies = await getCopiesByAuthor({
-    authorFirstName,
-    authorLastName,
-    cursor,
-  });
-  const books = copies.data.filter((copy) => {
-    const hasSeen = seen.has(copy.bookId);
-    if (!hasSeen) {
-      seen.add(copy.bookId);
-    }
-    return !hasSeen;
-  });
-
-  return {
-    data: books,
-    cursor: copies.cursor,
-  };
+  return Book.query.author({ authorFirstName, authorLastName }).go({ cursor });
 }
 
-// get all authors by last name and a
-// partial first name.
+// get all authors by last name and a partial first name
 
 type GetAuthorsByNameOptions = {
   fullLastName: string;
@@ -81,7 +48,6 @@ type GetAuthorsByFullNameOptions = {
 
 async function getAuthorsByFullName(options: GetAuthorsByFullNameOptions) {
   const { authorLastName, authorFirstName, cursor } = options;
-
   return Author.query
     .writer({
       authorLastName,
@@ -90,9 +56,9 @@ async function getAuthorsByFullName(options: GetAuthorsByFullNameOptions) {
     .go({ cursor });
 }
 
-// get author details, books (or available copies), and genres by
-// author full name. You can then create your own structure using
-// all the returned records
+// get author details, books, and genres
+// retrieves author details, books, and genres by author full name
+// you can then create your own structure using all the returned records
 
 type GetAuthorsBodyOfWorkOptions = {
   authorFirstName: string;
@@ -102,7 +68,6 @@ type GetAuthorsBodyOfWorkOptions = {
 
 async function getAuthorsBodyOfWork(options: GetAuthorsBodyOfWorkOptions) {
   const { authorLastName, authorFirstName, cursor } = options;
-
   const bodyOfWork = await library.collections
     .works({ authorLastName, authorFirstName })
     .go({ cursor });
@@ -110,6 +75,7 @@ async function getAuthorsBodyOfWork(options: GetAuthorsBodyOfWorkOptions) {
   const [writer] = bodyOfWork.data.author;
   const books = bodyOfWork.data.book;
   const genres = bodyOfWork.data.genre;
+
   return {
     data: {
       writer,
@@ -121,84 +87,78 @@ async function getAuthorsBodyOfWork(options: GetAuthorsBodyOfWorkOptions) {
 }
 
 // get all copies of a book by isbn
+
 async function getCopiesByIsbn(isbn: string) {
-  return Book.query.copies({ isbn }).go();
-}
-// get all the books on loan to a specific member
-
-async function getBooksOnLoan(memberId: string) {
-  return Book.query.loans({ memberId }).go();
+  return Copy.query.copies({ isbn }).go();
 }
 
-// get all overdue books by memberId
-async function getOverdueBooks(memberId: string) {
-  const today = new Date();
-  Book.query.loans({ memberId }).gt({ loanEndDate: today.toDateString() }).go();
+// get all the copies on loan to a specific member
+
+async function getCopiesOnLoan(memberId: string) {
+  return Copy.query.loans({ memberId }).go();
 }
 
-// get number of books checked out by user
-async function getCheckedOutCount() {
-  const loaned = await Book.query.loans({ memberId: "0000001" }).go();
+// get all overdue copies by memberId
+// a loan is overdue when its due date is before today
 
+async function getOverdueCopies(memberId: string) {
+  const today = new Date().toISOString().slice(0, 10);
+  return Copy.query.loans({ memberId }).lt({ loanEndDate: today }).go();
+}
+
+// get number of copies checked out by a member
+// `pages: "all"` follows the cursor until every loan has been read
+
+async function getCheckedOutCount(memberId: string) {
+  const loaned = await Copy.query.loans({ memberId }).go({ pages: "all" });
   return loaned.data.length;
 }
 
-// get member information and their checked out books
-// in a single dynamodb query
+// get member information and their checked out copies
+
 async function getAccountInfo(memberId: string) {
   const account = await library.collections.account({ memberId }).go();
-
   const [member] = account.data.member;
-  const books = account.data.book;
+  const copies = account.data.copy;
   return {
     member,
-    books,
+    copies,
   };
 }
 
-// get all copies available to be checked out. Our loanEndDate property
-// either holds the date the book is due or the text 'AVAILABLE'
-async function getAvailableCopies(
-  authorLastName: string,
-  authorFirstName: string,
-  bookId: string,
-) {
-  return Book.query
-    .author({
-      authorLastName,
-      authorFirstName,
-      loanEndDate: BOOK_IS_AVAILABLE,
+// get all copies of a book that are available to be checked out
+// our loanEndDate property either holds the date the copy is due or the text 'AVAILABLE'
+
+async function getAvailableCopies(isbn: string) {
+  return Copy.query
+    .availability({
+      isbn,
+      loanEndDate: COPY_IS_AVAILABLE,
     })
-    .where((a, o) => o.eq(a.bookId, bookId))
     .go();
 }
 
-// get all copies NOT available to be checked out. If a copy is checked
-// out the loanEndDate value will be a date value. Date values have a
-// format: YYYY-MM-DD which will sort _before_ 'AVAILABLE', so any copy
-// with a loanEndDate < 'AVAILABLE' will be checked out
-async function getLoanedCopies(
-  authorLastName: string,
-  authorFirstName: string,
-  bookId: string,
-) {
-  return Book.query
-    .author({
-      authorLastName,
-      authorFirstName,
-    })
-    .lt({ loanEndDate: BOOK_IS_AVAILABLE })
-    .where((a, o) => o.eq(a.bookId, bookId))
+// get all copies of a book that are NOT available to be checked out
+// if a copy is checked out the loanEndDate value will be a date value
+// date values have a format: YYYY-MM-DD which will sort _before_ 'AVAILABLE',
+// so any copy with a loanEndDate < 'AVAILABLE' will be checked out
+
+async function getLoanedCopies(isbn: string) {
+  return Copy.query
+    .availability({ isbn })
+    .lt({ loanEndDate: COPY_IS_AVAILABLE })
     .go();
 }
 
-// Get books/copies by title
-async function getCopiesByTitle(bookTitle: string) {
-  return Book.query.editions({ bookTitle }).go();
+// get books by title
+
+async function getBooksByTitle(bookTitle: string) {
+  return Book.query.releases({ bookTitle }).go();
 }
 
-// Get books/copies by title and partial release date. Queries can be
-// provided partially like just the year, the year and month, etc.
+// get books by title and release date
+// queries can be provided partially like just the year, the year and month, etc.
+
 async function getEditions(
   bookTitle: string,
   earliestReleaseDate: string,
@@ -206,7 +166,7 @@ async function getEditions(
 ) {
   if (latestReleaseDate) {
     return Book.query
-      .editions({ bookTitle })
+      .releases({ bookTitle })
       .between(
         { releaseDate: earliestReleaseDate },
         { releaseDate: latestReleaseDate },
@@ -214,13 +174,14 @@ async function getEditions(
       .go();
   } else {
     return Book.query
-      .editions({ bookTitle })
+      .releases({ bookTitle })
       .gte({ releaseDate: earliestReleaseDate })
       .go();
   }
 }
 
-// get a book and its genres by isbn or book title
+// get a book, its copies, and its genres by isbn
+// or the books and genres that share a title
 
 type GetBookDetailsOptions =
   | {
@@ -229,6 +190,7 @@ type GetBookDetailsOptions =
   | {
       bookTitle: string;
     };
+
 async function getBookDetails(options: GetBookDetailsOptions) {
   if ("isbn" in options) {
     return library.collections.detail({ isbn: options.isbn }).go();
@@ -237,37 +199,23 @@ async function getBookDetails(options: GetBookDetailsOptions) {
   }
 }
 
-// get books within a genre and maybe subgenre
+// get books within a genre
+// each genre record identifies its book (by isbn) and carries the book's title
+// and author, so the books in a genre can be listed without further queries
 
-type GetCopiesByGenreOptions = {
+type GetBooksByGenreOptions = {
   genre: string;
   subgenre?: string;
   cursor?: string | null;
 };
 
-async function getCopiesByGenre(options: GetCopiesByGenreOptions) {
+async function getBooksByGenre(options: GetBooksByGenreOptions) {
   const { genre, subgenre, cursor } = options;
-  const bookGenres = await Genre.query
-    .categories({ genre, subgenre })
-    .go({ cursor });
-  const uniqueBookTitles = Array.from(
-    new Set(bookGenres.data.map((book) => book.bookTitle)),
-  );
-  const copies: BookItem[] = [];
-  await Promise.all(
-    uniqueBookTitles.map(async (bookTitle) => {
-      const books = await Book.query.editions({ bookTitle }).go();
-      copies.push(...books.data);
-    }),
-  );
-
-  return {
-    data: copies,
-    cursor: bookGenres.cursor,
-  };
+  return Genre.query.categories({ genre, subgenre }).go({ cursor });
 }
 
-// get subgenres within a given author and genre
+// get the full book records for an author within a genre
+// the genre records supply the keys (isbn) for a single batch get
 
 type GetBooksByAuthorAndGenreOptions = {
   authorFirstName: string;
@@ -290,10 +238,18 @@ async function getBooksByAuthorAndGenre(
     })
     .go({ cursor });
 
-  const { data } = await Book.get(bookGenres.data).go();
+  // a book can appear once per subgenre, so only request each book once
+  const isbns = Array.from(new Set(bookGenres.data.map(({ isbn }) => isbn)));
+  const { data } = await Book.get(isbns.map((isbn) => ({ isbn }))).go();
 
   return {
     data,
     cursor: bookGenres.cursor,
   };
+}
+
+// get member information by memberId
+
+async function getMember(memberId: string) {
+  return Member.get({ memberId }).go();
 }

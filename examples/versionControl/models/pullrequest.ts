@@ -34,8 +34,12 @@ export const PullRequest = new Entity(
     },
     attributes: {
       pullRequestNumber: {
-        type: "string",
+        type: "number",
         required: true,
+        padding: {
+          length: 7,
+          char: "0",
+        },
       },
       repoName: {
         type: "string",
@@ -56,7 +60,11 @@ export const PullRequest = new Entity(
         readOnly: true,
       },
       ticketNumber: {
-        type: "string",
+        type: "number",
+        padding: {
+          length: 7,
+          char: "0",
+        },
         readOnly: true,
         watch: ["pullRequestNumber"],
         set: (_, { pullRequestNumber }) => pullRequestNumber,
@@ -154,7 +162,11 @@ export const PullRequestComment = new Entity(
         type: "string",
       },
       pullRequestNumber: {
-        type: "string",
+        type: "number",
+        padding: {
+          length: 7,
+          char: "0",
+        },
       },
       commentId: {
         type: "string",
@@ -225,7 +237,7 @@ export const PullRequestComment = new Entity(
           field: "gsi2pk",
         },
         sk: {
-          composite: ["updatedAt", "replyViewed"],
+          composite: ["replyViewed", "updatedAt"],
           field: "gsi2sk",
         },
       },
@@ -242,10 +254,7 @@ export function createMockPullRequest(
   overrides?: Partial<CreatePullRequestItem>,
 ): CreatePullRequestItem {
   return {
-    pullRequestNumber: faker.number
-      .int({ min: 1, max: 9000 })
-      .toString()
-      .padStart(4, "0"),
+    pullRequestNumber: faker.number.int({ min: 1, max: 9000 }),
     repoName: `${faker.hacker.verb()}${faker.hacker.noun()}`,
     repoOwner: faker.internet.userName(),
     status: faker.helpers.arrayElement(["Open", "Closed"]),
@@ -277,10 +286,7 @@ export function createMockPullRequestComment(
     repoOwner: faker.internet.userName(),
     repoName: `${faker.hacker.verb()}${faker.hacker.noun()}`,
     body: faker.lorem.sentences({ min: 1, max: 3 }),
-    pullRequestNumber: faker.number
-      .int({ min: 1, max: 9000 })
-      .toString()
-      .padStart(4, "0"),
+    pullRequestNumber: faker.number.int({ min: 1, max: 9000 }),
     ...overrides,
   };
 }

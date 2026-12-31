@@ -6,7 +6,7 @@ export function flipCoin() {
 }
 
 export function createItems<T>(count: number, factory: () => T): T[] {
-  return new Array(20).fill({}).map(() => factory());
+  return new Array(count).fill({}).map(() => factory());
 }
 
 export function uniqueItems<T extends Record<string, any>>(
@@ -21,14 +21,14 @@ export function uniqueItems<T>(
   const seen = new Set<any>();
   const results: T[] = [];
   for (const item of arr) {
-    let id = uniqueIdentifiers.length ? item : "";
+    // items are unique by the values of the identifiers provided, or by the
+    // item itself when no identifiers are provided
+    let id: unknown = item;
 
-    if (item && typeof item === "object") {
-      for (const identifier of uniqueIdentifiers) {
-        if (identifier in item) {
-          id += identifier.toString();
-        }
-      }
+    if (uniqueIdentifiers.length && item && typeof item === "object") {
+      id = uniqueIdentifiers
+        .map((identifier) => String(item[identifier]))
+        .join("#");
     }
 
     if (!seen.has(id)) {

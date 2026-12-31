@@ -8,4 +8,4 @@ export async function reviewIssue(
   return store.collections.issueReview(issue).go({ cursor, order: "desc" });
 }
 
-await reviewIssue({ repoOwner: "tywalch", repoName: "electrodb", issueNumber: "287" });
+await reviewIssue({ repoOwner: "tywalch", repoName: "electrodb", issueNumber: 287 });

@@ -1,5 +1,4 @@
 /* istanbul ignore file */
-import moment from "moment";
 import { v4 as uuid } from "uuid";
 import { Entity, EntityItem, QueryResponse, CreateEntityItem } from "../../../";
 import { table, client } from "../../common";
@@ -45,25 +44,23 @@ export const Employee = new Entity(
       salary: {
         type: "string",
         required: true,
+        // salaries are compared as strings in the "roles" sort key, so they are
+        // zero-padded there to sort numerically ("50000" before "100000")
+        padding: {
+          length: 9,
+          char: "0",
+        },
       },
       manager: {
         type: "string",
       },
       dateHired: {
         type: "string",
-        validate: (date: string) => {
-          if (!moment(date).isValid) {
-            throw new Error("Invalid date format");
-          }
-        },
+        validate: /^\d{4}-\d{2}-\d{2}$/,
       },
       birthday: {
         type: "string",
-        validate: (date: string) => {
-          if (!moment(date).isValid) {
-            throw new Error("Invalid date format");
-          }
-        },
+        validate: /^\d{4}-\d{2}-\d{2}$/,
       },
     },
     indexes: {
