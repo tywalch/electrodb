@@ -1,3 +1,4 @@
+const { DynamoDBSet } = require("./set");
 const lib = require("@aws-sdk/lib-dynamodb");
 const util = require("@aws-sdk/util-dynamodb");
 const { isFunction } = require("./validations");
@@ -389,6 +390,33 @@ function normalizeClient(client) {
   }
 }
 
+// Sets are built while params are assembled, when the client may not be known yet
+// (e.g. it is only passed to `.go()`). In that case they are placeholders, which the
+// v3 DocumentClient cannot marshal, so swap them for the set type of the client in use.
+function applyClientSets(value, client) {
+  if (value instanceof DynamoDBSet) {
+    return client.createSet(value.values);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => applyClientSets(item, client));
+  }
+  if (value && Object.getPrototypeOf(value) === Object.prototype) {
+    const result = {};
+    for (const [key, item] of Object.entries(value)) {
+      result[key] = applyClientSets(item, client);
+    }
+    return result;
+  }
+  return value;
+}
+
+function formatClientParams(params, client) {
+  // the v2 DocumentClient can marshal the placeholder sets itself
+  return client && client.__v === "v3"
+    ? applyClientSets(params, client)
+    : params;
+}
+
 function normalizeConfig(config = {}) {
   const identifiers = config.identifiers || {};
   return {
@@ -407,6 +435,7 @@ module.exports = {
   v3Methods,
   normalizeClient,
   normalizeConfig,
+  formatClientParams,
   identifyClientVersion,
   DocumentClientVersions,
   supportedClientVersions,
