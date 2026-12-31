@@ -1,20 +1,14 @@
 import { store } from "./service";
 import { NotYetViewed } from "./types";
 
-export async function getUnreadComments(user: string, start: string, end: string) {
-  const first = { updatedAt: start, replyViewed: NotYetViewed };
-  const last = { updatedAt: end, replyViewed: NotYetViewed };
+export async function getUnreadComments(user: string) {
+  // `replyViewed` leads the sort key, so unread replies are a single
+  // contiguous range within the user's inbox, ordered by `updatedAt`.
+  const unread = { replyTo: user, replyViewed: NotYetViewed };
 
   const [issues, pullRequests] = await Promise.all([
-    store.entities.issueComments.query
-      .replies({ replyTo: user })
-      .between(first, last)
-      .go(),
-
-    store.entities.pullRequestComments.query
-      .replies({ replyTo: user })
-      .between(first, last)
-      .go(),
+    store.entities.issueComments.query.replies(unread).go(),
+    store.entities.pullRequestComments.query.replies(unread).go(),
   ]);
 
   return {
@@ -23,4 +17,4 @@ export async function getUnreadComments(user: string, start: string, end: string
   };
 }
 
-await getUnreadComments("tywalch", "0000-00-00", "9999-99-99");
+await getUnreadComments("tywalch");

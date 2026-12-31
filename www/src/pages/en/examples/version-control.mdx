@@ -61,6 +61,10 @@ export const TicketTypes = [
   IsNotTicket,
 ] as const;
 
+// Repository-level subscriptions are not tied to an issue or pull request.
+// Ticket numbers are allocated starting at 1, so 0 is never a real ticket.
+export const NoTicketNumber = 0;
+
 export const NotYetViewed = "#";
 
 export type SubscriptionTypes = (typeof TicketTypes)[number];
@@ -68,13 +72,13 @@ export type SubscriptionTypes = (typeof TicketTypes)[number];
 export type IssueIds = {
   repoOwner: string;
   repoName: string;
-  issueNumber: string;
+  issueNumber: number;
 };
 
 export type PullRequestIds = {
   repoOwner: string;
   repoName: string;
-  pullRequestNumber: string;
+  pullRequestNumber: number;
 };
 
 export type IssueCommentIds = IssueIds & {
@@ -127,7 +131,11 @@ export const issues = new Entity({
   },
   attributes: {
     issueNumber: {
-      type: "string",
+      type: "number",
+      padding: {
+        length: 7,
+        char: "0",
+      },
     },
     repoName: {
       type: "string",
@@ -144,7 +152,11 @@ export const issues = new Entity({
       readOnly: true,
     },
     ticketNumber: {
-      type: "string",
+      type: "number",
+      padding: {
+        length: 7,
+        char: "0",
+      },
       readOnly: true,
       watch: ["issueNumber"],
       set: (_, { issueNumber }) => issueNumber,
@@ -244,7 +256,11 @@ export const issueComments = new Entity({
   },
   attributes: {
     issueNumber: {
-      type: "string",
+      type: "number",
+      padding: {
+        length: 7,
+        char: "0",
+      },
     },
     commentId: {
       type: "string",
@@ -323,7 +339,7 @@ export const issueComments = new Entity({
         field: "gsi2pk",
       },
       sk: {
-        composite: ["updatedAt", "replyViewed"],
+        composite: ["replyViewed", "updatedAt"],
         field: "gsi2sk",
       },
     },
@@ -363,8 +379,12 @@ export const pullRequests = new Entity({
   },
   attributes: {
     pullRequestNumber: {
-      type: "string",
+      type: "number",
       required: true,
+      padding: {
+        length: 7,
+        char: "0",
+      },
     },
     repoName: {
       type: "string",
@@ -385,7 +405,11 @@ export const pullRequests = new Entity({
       readOnly: true,
     },
     ticketNumber: {
-      type: "string",
+      type: "number",
+      padding: {
+        length: 7,
+        char: "0",
+      },
       readOnly: true,
       watch: ["pullRequestNumber"],
       set: (_, { pullRequestNumber }) => pullRequestNumber,
@@ -491,7 +515,11 @@ export const pullRequestComments = new Entity({
       type: "string",
     },
     pullRequestNumber: {
-      type: "string",
+      type: "number",
+      padding: {
+        length: 7,
+        char: "0",
+      },
     },
     commentId: {
       type: "string",
@@ -558,7 +586,7 @@ export const pullRequestComments = new Entity({
         field: "gsi2pk",
       },
       sk: {
-        composite: ["updatedAt", "replyViewed"],
+        composite: ["replyViewed", "updatedAt"],
         field: "gsi2sk",
       },
     },
@@ -652,13 +680,16 @@ export const repositories = new Entity({
       type: "set",
       items: "string",
     },
-    followers: {
-      type: "set",
-      items: "string",
+    followerCount: {
+      type: "number",
+      required: true,
+      default: 0,
     },
-    stars: {
-      type: "set",
-      items: "string",
+    // the last issue/pull request number handed out for this repository
+    ticketCount: {
+      type: "number",
+      required: true,
+      default: 0,
     },
     createdAt: {
       type: "string",
@@ -709,7 +740,7 @@ export const repositories = new Entity({
 
 ```typescript
 import { Entity } from "electrodb";
-import { TicketTypes, IsNotTicket } from "./types";
+import { TicketTypes, IsNotTicket, NoTicketNumber } from "./types";
 
 const RepositorySubscription = "#";
 
@@ -733,21 +764,11 @@ export const subscriptions = new Entity({
       required: true,
     },
     ticketNumber: {
-      type: "string",
-      default: () => IsNotTicket,
-      set: (ticketNumber) => {
-        if (ticketNumber === IsNotTicket) {
-          return RepositorySubscription;
-        } else {
-          return ticketNumber;
-        }
-      },
-      get: (ticketNumber) => {
-        if (ticketNumber === RepositorySubscription) {
-          return IsNotTicket;
-        } else {
-          return ticketNumber;
-        }
+      type: "number",
+      default: () => NoTicketNumber,
+      padding: {
+        length: 7,
+        char: "0",
       },
     },
     ticketType: {
@@ -853,14 +874,6 @@ export const users = new Entity({
     },
     pinned: {
       type: "any",
-    },
-    following: {
-      type: "set",
-      items: "string",
-    },
-    followers: {
-      type: "set",
-      items: "string",
     },
     createdAt: {
       type: "string",
@@ -977,14 +990,48 @@ Note that this can only be performed by an existing reviewer on the pull request
 
 ### Get unread comment replies
 
+The `replies` index leads its sort key with `replyViewed`, so a user's unread replies sit together in one range of their inbox and can be queried without filtering. Marking a reply as read moves it out of that range.
+
 <LiveExample name="version-control-unread-comments" />
 
 ### Mark comment reply as read
 
-Note that this can only be done by the user who was being replied to
+Note that this can only be done by the user who was being replied to. Using `returnOnConditionCheckFailure`, the function resolves `false` when the comment is not a reply to that user, and `true` otherwise -- including when the reply had already been read. Unexpected errors (throttling, network failures) still throw.
 
 <LiveExample name="version-control-read-reply" />
 
+### Create an issue
+
+Issue and pull request numbers are sequential within a repository, and share one sequence so that a number identifies exactly one ticket. The repository item holds the last number handed out in `ticketCount`; an atomic `add` both increments it and, with `response: "all_new"`, returns the new value. Two concurrent callers can never receive the same number. If the following `create` fails the number is skipped, leaving a gap in the sequence but never a duplicate.
+
+The numbers are stored as numbers. Because they also appear in keys, where values sort as strings, the attributes define [padding](/en/modeling/attributes#padding) so that issue `9` sorts before issue `10`.
+
+```typescript
+import { store } from "./service";
+
+export async function createIssue(options: {
+  repoOwner: string;
+  repoName: string;
+  username: string;
+  subject: string;
+  body: string;
+}) {
+  const { repoOwner, repoName } = options;
+
+  // `patch` also asserts that the repository exists
+  const repository = await store.entities.repositories
+    .patch({ repoOwner, repoName })
+    .add({ ticketCount: 1 })
+    .go({ response: "all_new" });
+
+  return store.entities.issues
+    .create({ ...options, issueNumber: repository.data.ticketCount })
+    .go();
+}
+```
+
 ### Follow repository
+
+Followers are stored as `subscription` items rather than as a set on the repository, so a popular repository cannot outgrow DynamoDB's item size limit. The transaction creates the subscription and increments the repository's `followerCount` together. `create` rejects a duplicate follow and `patch` rejects a repository that does not exist; the function reports which of those happened instead of throwing.
 
 <LiveExample name="version-control-follow-repository" />

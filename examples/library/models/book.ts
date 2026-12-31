@@ -4,11 +4,9 @@ import { faker } from "@faker-js/faker";
 import { Entity, CreateEntityItem, EntityItem } from "../../../";
 import { table, client } from "../../common";
 
-// the "book" entity holds represents a physical book at the library
-// because book details (like the author or release date) do not
-// change over time, we can use denormalization to remove the need
-// for a single book entity. This allows us to treat this entity as
-// both an authority on book information and an individual book.
+// the "book" entity holds the details of a published work, identified by its
+// isbn. There is one book item per work, no matter how many copies the library
+// owns (see the "copy" entity).
 export const Book = new Entity(
   {
     model: {
@@ -17,8 +15,9 @@ export const Book = new Entity(
       service: "library",
     },
     attributes: {
-      bookId: {
+      isbn: {
         type: "string",
+        required: true,
       },
       bookTitle: {
         type: "string",
@@ -35,6 +34,7 @@ export const Book = new Entity(
       releaseDate: {
         type: "string",
         required: true,
+        validate: /^\d{4}-\d{2}-\d{2}$/,
       },
       authorFirstName: {
         type: "string",
@@ -44,22 +44,9 @@ export const Book = new Entity(
         type: "string",
         required: true,
       },
-      isbn: {
-        type: "string",
-        required: true,
-      },
-      loanStartDate: {
-        type: "string",
-      },
-      loanEndDate: {
-        type: "string",
-      },
-      memberId: {
-        type: "string",
-      },
     },
     indexes: {
-      copies: {
+      book: {
         collection: ["detail"],
         pk: {
           field: "pk",
@@ -67,19 +54,7 @@ export const Book = new Entity(
         },
         sk: {
           field: "sk",
-          composite: ["bookId"],
-        },
-      },
-      loans: {
-        collection: ["account"],
-        index: "gsi1pk-gsi1sk-index",
-        pk: {
-          field: "gsi1pk",
-          composite: ["memberId"],
-        },
-        sk: {
-          field: "gsi1sk",
-          composite: ["loanEndDate"],
+          composite: [],
         },
       },
       author: {
@@ -91,10 +66,10 @@ export const Book = new Entity(
         },
         sk: {
           field: "gsi2sk",
-          composite: ["loanEndDate"],
+          composite: ["releaseDate"],
         },
       },
-      editions: {
+      releases: {
         collection: ["titles"],
         index: "gsi3pk-gsi3sk-index",
         pk: {
@@ -114,21 +89,16 @@ export const Book = new Entity(
 export type CreateBookItem = CreateEntityItem<typeof Book>;
 
 export type BookItem = EntityItem<typeof Book>;
-export const BOOK_IS_AVAILABLE = "AVAILABLE";
 
 export function createMockBook(
   overrides?: Partial<CreateBookItem>,
 ): CreateBookItem {
   return {
-    bookId: uuid(),
     bookTitle: faker.music.songName(),
     isbn: uuid(), // really? no isbn in fakerjs?
     description: faker.lorem.paragraph(),
-    loanEndDate: faker.date.soon().toDateString(),
-    loanStartDate: faker.date.recent().toDateString(),
-    memberId: uuid(),
     publisher: faker.company.name(),
-    releaseDate: faker.date.past().toDateString(),
+    releaseDate: faker.date.past().toISOString().slice(0, 10),
     authorLastName: faker.person.lastName(),
     authorFirstName: faker.person.firstName(),
     ...overrides,

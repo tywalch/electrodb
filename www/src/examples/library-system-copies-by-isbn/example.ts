@@ -1,5 +1,5 @@
-import { book } from "./entities";
+import { copy } from "./entities";
 
-const { data, cursor } = await book.query
+const { data, cursor } = await copy.query
   .copies({ isbn: "9783453435773" })
   .go();

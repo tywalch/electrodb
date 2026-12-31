@@ -25,10 +25,6 @@ export const Genre = new Entity(
         type: "string",
         required: true,
       },
-      bookId: {
-        type: "string",
-        required: true,
-      },
       bookTitle: {
         type: "string",
         required: true,
@@ -88,7 +84,7 @@ export const Genre = new Entity(
           composite: ["bookTitle"],
         },
         sk: {
-          field: "gsi13sk",
+          field: "gsi3sk",
           composite: ["genre", "subgenre"],
         },
       },
@@ -105,7 +101,6 @@ export function createMockGenre(
   overrides?: Partial<CreateGenreItem>,
 ): CreateGenreItem {
   return {
-    bookId: uuid(),
     isbn: uuid(),
     genre: faker.helpers.arrayElement([
       "horror",

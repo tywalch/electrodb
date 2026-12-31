@@ -1,6 +1,7 @@
-import { book } from "./entities";
+import { copy } from "./entities";
 
-const count = await book.query
+// `pages: "all"` follows the cursor until every loan has been read
+const count = await copy.query
   .loans({ memberId: "0000001" })
-  .go()
+  .go({ pages: "all" })
   .then((loans) => loans.data.length);

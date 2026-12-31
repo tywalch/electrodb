@@ -75,6 +75,12 @@ export const employee = new Entity(
       salary: {
         type: "string",
         required: true,
+        // salaries are compared as strings in the "roles" sort key, so they are
+        // zero-padded there to sort numerically ("50000" before "100000")
+        padding: {
+          length: 9,
+          char: "0",
+        },
       },
       manager: {
         type: "string",
@@ -299,7 +305,7 @@ export const task = new Entity(
         },
         sk: {
           field: "sk",
-          composite: ["project", "employee"],
+          composite: ["project"],
         },
       },
       project: {
@@ -373,6 +379,8 @@ Use Collections to query across entities.
 
 ### Find Junior Developers making more than 100,000
 
+Salaries are stored as strings, and sort keys compare as strings, so the `salary` attribute defines [padding](/en/modeling/attributes#padding). ElectroDB left-pads the value with zeros when it builds the key (and the query), which makes `"50000"` sort before `"100000"`. The stored attribute value is not changed.
+
 Use Entity queries to drill into specific entities.
 
 <LiveExample name="task-manager-junior-developers" />
@@ -387,6 +395,14 @@ Use Entity queries to drill into specific entities.
 
 ### Create New Task
 
+Using `create` (rather than `put`) means the write only succeeds when the task does not already exist; with `returnOnConditionCheckFailure` a duplicate is reported instead of thrown.
+
 The type `CreateEntityItem<typeof YOUR_ENTITY_INSTANCE>` is exported to help you type items as they are used for creation
 
 <LiveExample name="task-manager-create-task" />
+
+### Reassign a Task
+
+The employee a task is assigned to is not part of the task's primary key, so reassigning a task is a single `patch`. Because `employee` is a composite attribute of several secondary indexes, ElectroDB rebuilds those keys; the `composite` method supplies the other attribute those keys are made from (`status`) without modifying it.
+
+<LiveExample name="task-manager-reassign-task" />

@@ -50,6 +50,12 @@ export const employee = new Entity(
       salary: {
         type: "string",
         required: true,
+        // salaries are compared as strings in the "roles" sort key, so they are
+        // zero-padded there to sort numerically ("50000" before "100000")
+        padding: {
+          length: 9,
+          char: "0",
+        },
       },
       manager: {
         type: "string",
@@ -244,7 +250,7 @@ export const task = new Entity(
         },
         sk: {
           field: "sk",
-          composite: ["project", "employee"],
+          composite: ["project"],
         },
       },
       project: {

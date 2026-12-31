@@ -18,6 +18,7 @@ import {
   Status,
   SubscriptionTypes,
   IsNotTicket,
+  NoTicketNumber,
   isIssueCommentIds,
   isPullRequestCommentIds,
   NotYetViewed,
@@ -104,6 +105,7 @@ export {
   Status,
   SubscriptionTypes,
   IsNotTicket,
+  NoTicketNumber,
   isIssueCommentIds,
   isPullRequestCommentIds,
 };

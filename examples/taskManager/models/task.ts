@@ -45,7 +45,7 @@ export const Task = new Entity(
         },
         sk: {
           field: "sk",
-          composite: ["project", "employee"],
+          composite: ["project"],
         },
       },
       project: {

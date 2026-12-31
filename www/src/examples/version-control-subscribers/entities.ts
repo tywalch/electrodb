@@ -4,6 +4,7 @@ import {
   IssueTicket,
   PullRequestTicket,
   IsNotTicket,
+  NoTicketNumber,
   StatusTypes,
   NotYetViewed,
   toStatusString,
@@ -18,7 +19,11 @@ export const issues = new Entity({
   },
   attributes: {
     issueNumber: {
-      type: "string",
+      type: "number",
+      padding: {
+        length: 7,
+        char: "0",
+      },
     },
     repoName: {
       type: "string",
@@ -35,7 +40,11 @@ export const issues = new Entity({
       readOnly: true,
     },
     ticketNumber: {
-      type: "string",
+      type: "number",
+      padding: {
+        length: 7,
+        char: "0",
+      },
       readOnly: true,
       watch: ["issueNumber"],
       set: (_, { issueNumber }) => issueNumber,
@@ -123,7 +132,11 @@ export const issueComments = new Entity({
   },
   attributes: {
     issueNumber: {
-      type: "string",
+      type: "number",
+      padding: {
+        length: 7,
+        char: "0",
+      },
     },
     commentId: {
       type: "string",
@@ -202,7 +215,7 @@ export const issueComments = new Entity({
         field: "gsi2pk",
       },
       sk: {
-        composite: ["updatedAt", "replyViewed"],
+        composite: ["replyViewed", "updatedAt"],
         field: "gsi2sk",
       },
     },
@@ -224,8 +237,12 @@ export const pullRequests = new Entity({
   },
   attributes: {
     pullRequestNumber: {
-      type: "string",
+      type: "number",
       required: true,
+      padding: {
+        length: 7,
+        char: "0",
+      },
     },
     repoName: {
       type: "string",
@@ -246,7 +263,11 @@ export const pullRequests = new Entity({
       readOnly: true,
     },
     ticketNumber: {
-      type: "string",
+      type: "number",
+      padding: {
+        length: 7,
+        char: "0",
+      },
       readOnly: true,
       watch: ["pullRequestNumber"],
       set: (_, { pullRequestNumber }) => pullRequestNumber,
@@ -340,7 +361,11 @@ export const pullRequestComments = new Entity({
       type: "string",
     },
     pullRequestNumber: {
-      type: "string",
+      type: "number",
+      padding: {
+        length: 7,
+        char: "0",
+      },
     },
     commentId: {
       type: "string",
@@ -407,7 +432,7 @@ export const pullRequestComments = new Entity({
         field: "gsi2pk",
       },
       sk: {
-        composite: ["updatedAt", "replyViewed"],
+        composite: ["replyViewed", "updatedAt"],
         field: "gsi2sk",
       },
     },
@@ -490,13 +515,16 @@ export const repositories = new Entity({
       type: "set",
       items: "string",
     },
-    followers: {
-      type: "set",
-      items: "string",
+    followerCount: {
+      type: "number",
+      required: true,
+      default: 0,
     },
-    stars: {
-      type: "set",
-      items: "string",
+    // the last issue/pull request number handed out for this repository
+    ticketCount: {
+      type: "number",
+      required: true,
+      default: 0,
     },
     createdAt: {
       type: "string",
@@ -559,21 +587,11 @@ export const subscriptions = new Entity({
       required: true,
     },
     ticketNumber: {
-      type: "string",
-      default: () => IsNotTicket,
-      set: (ticketNumber) => {
-        if (ticketNumber === IsNotTicket) {
-          return RepositorySubscription;
-        } else {
-          return ticketNumber;
-        }
-      },
-      get: (ticketNumber) => {
-        if (ticketNumber === RepositorySubscription) {
-          return IsNotTicket;
-        } else {
-          return ticketNumber;
-        }
+      type: "number",
+      default: () => NoTicketNumber,
+      padding: {
+        length: 7,
+        char: "0",
       },
     },
     ticketType: {
@@ -668,14 +686,6 @@ export const users = new Entity({
     },
     pinned: {
       type: "any",
-    },
-    following: {
-      type: "set",
-      items: "string",
-    },
-    followers: {
-      type: "set",
-      items: "string",
     },
     createdAt: {
       type: "string",

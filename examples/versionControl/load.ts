@@ -25,37 +25,54 @@ function createMockData() {
   const repos = faker.helpers.arrayElements(users).map((user) => {
     return models.createMockRepository({
       repoOwner: user.username,
+      // each repository below is given issue #1 and pull request #2
+      ticketCount: 2,
     });
   });
 
   const issues = repos.map((repo) => {
     const { repoName, repoOwner } = repo;
     const username = faker.helpers.arrayElement(usernames);
-    return models.createMockIssue({ repoName, repoOwner, username });
+    return models.createMockIssue({
+      repoName,
+      repoOwner,
+      username,
+      issueNumber: 1,
+    });
   });
 
   const issueComments = issues.map((issue) => {
-    const { repoName, repoOwner } = issue;
+    const { repoName, repoOwner, issueNumber } = issue;
     const username = faker.helpers.arrayElement([
       faker.helpers.arrayElement(usernames),
       issue.username,
       repoOwner,
     ]);
 
-    return models.createMockIssueComment({ repoName, repoOwner, username });
+    return models.createMockIssueComment({
+      repoName,
+      repoOwner,
+      username,
+      issueNumber,
+    });
   });
 
   const pullRequests = repos.map((repo) => {
     const { repoName, repoOwner } = repo;
     const username = faker.helpers.arrayElement(usernames);
-    return models.createMockPullRequest({ repoName, repoOwner, username });
+    return models.createMockPullRequest({
+      repoName,
+      repoOwner,
+      username,
+      pullRequestNumber: 2,
+    });
   });
 
-  const pullRequestComments = pullRequests.map((issue) => {
-    const { repoName, repoOwner } = issue;
+  const pullRequestComments = pullRequests.map((pullRequest) => {
+    const { repoName, repoOwner, pullRequestNumber } = pullRequest;
     const username = faker.helpers.arrayElement([
       faker.helpers.arrayElement(usernames),
-      issue.username,
+      pullRequest.username,
       repoOwner,
     ]);
 
@@ -63,6 +80,7 @@ function createMockData() {
       repoName,
       repoOwner,
       username,
+      pullRequestNumber,
     });
   });
 

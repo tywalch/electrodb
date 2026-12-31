@@ -27,14 +27,6 @@ export const User = new Entity(
       location: {
         type: "string",
       },
-      following: {
-        type: "set",
-        items: "string",
-      },
-      followers: {
-        type: "set",
-        items: "string",
-      },
       createdAt: {
         type: "string",
         set: () => moment.utc().format(),
@@ -99,12 +91,6 @@ export function createMockUser(
   return {
     username: faker.internet.userName(),
     bio: faker.lorem.paragraph(),
-    followers: new Array(faker.number.int({ min: 1, max: 10 }))
-      .fill({})
-      .map(() => faker.internet.userName()),
-    following: new Array(faker.number.int({ min: 1, max: 10 }))
-      .fill({})
-      .map(() => faker.internet.userName()),
     fullName: faker.person.fullName(),
     photo: `${faker.internet.url()}/${faker.string.alphanumeric({
       length: 10,

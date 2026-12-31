@@ -4,12 +4,16 @@ import {
   createMockAuthor,
   createMockMember,
   createMockBook,
+  createMockCopy,
+  createMockLoan,
   createMockGenre,
   Genre,
   Member,
   Author,
   Book,
+  Copy,
   BookItem,
+  CopyItem,
   MemberItem,
   GenreItem,
   AuthorItem,
@@ -45,13 +49,27 @@ function createMockData() {
     });
   });
 
+  // the library owns a few copies of each book, some of which are on loan
+  const copies = books.flatMap((book) => {
+    const { isbn } = book;
+    const copyCount = faker.number.int({ min: 1, max: 4 });
+    return createItems(copyCount, () => {
+      const isOnLoan = faker.datatype.boolean();
+      const { memberId } = faker.helpers.arrayElement(members);
+      return createMockCopy({
+        isbn,
+        ...(isOnLoan ? createMockLoan({ memberId }) : {}),
+      });
+    });
+  });
+
   const genres = books.flatMap((book) => {
-    const { authorLastName, authorFirstName, bookTitle, isbn, bookId } = book;
+    const { authorLastName, authorFirstName, bookTitle, isbn } = book;
 
     const author = authors.find((author) => {
       return (
         author.authorLastName === authorLastName &&
-        author.authorFirstName === authorLastName
+        author.authorFirstName === authorFirstName
       );
     });
 
@@ -60,7 +78,6 @@ function createMockData() {
     const genres = createItems(genreCount, () => {
       return createMockGenre({
         isbn,
-        bookId,
         bookTitle,
         authorLastName,
         authorFirstName,
@@ -70,9 +87,11 @@ function createMockData() {
     const uniqueGenres = uniqueItems(genres, "isbn", "genre", "subgenre");
 
     if (author) {
-      author.genres = uniqueItems(uniqueGenres, "genre").map(
-        (items) => items.genre,
-      );
+      // an author's genres accumulate across all of their books
+      author.genres = uniqueItems([
+        ...(author.genres ?? []),
+        ...uniqueGenres.map((items) => items.genre),
+      ]);
     }
 
     return uniqueGenres;
@@ -82,23 +101,26 @@ function createMockData() {
     members,
     authors,
     books,
+    copies,
     genres,
   };
 }
 
 type LoadTableOptions = {
   books: BookItem[];
+  copies: CopyItem[];
   authors: AuthorItem[];
   members: MemberItem[];
   genres: GenreItem[];
 };
 
 async function loadTable(options: LoadTableOptions) {
-  const { books, genres, members, authors } = options;
+  const { books, copies, genres, members, authors } = options;
   await Genre.put(genres).go({ concurrent: 3 });
   await Member.put(members).go({ concurrent: 3 });
   await Author.put(authors).go({ concurrent: 3 });
   await Book.put(books).go({ concurrent: 3 });
+  await Copy.put(copies).go({ concurrent: 3 });
 }
 
 async function main() {

@@ -28,7 +28,7 @@ import TableDefinition from "../../../partials/table-definition.mdx";
 
 ### Author
 
-The "author" entity holds information about each author that has a book at the library
+The "author" entity holds information about each author that has a book at the library. To keep the example small authors are identified by their name; a production model would give each author an id, since two authors can share a name
 
 ```typescript
 const author = new Entity(
@@ -86,7 +86,7 @@ const author = new Entity(
 
 ### Book
 
-The "book" entity holds represents a physical book at the library because book details (like the author or release date) do not change over time, we can use denormalization to remove the need for a single book entity. This allows us to treat this entity as both an authority on book information and an individual book.
+The "book" entity holds the details of a published work (its title, author, publisher, and release date), identified by its `isbn`. There is one book item per work no matter how many copies the library owns, so these details are stored, and updated, in exactly one place.
 
 ```typescript
 const book = new Entity(
@@ -97,8 +97,9 @@ const book = new Entity(
       service: "library",
     },
     attributes: {
-      bookId: {
+      isbn: {
         type: "string",
+        required: true,
       },
       bookTitle: {
         type: "string",
@@ -115,6 +116,7 @@ const book = new Entity(
       releaseDate: {
         type: "string",
         required: true,
+        validate: /^\d{4}-\d{2}-\d{2}$/,
       },
       authorFirstName: {
         type: "string",
@@ -124,18 +126,87 @@ const book = new Entity(
         type: "string",
         required: true,
       },
+    },
+    indexes: {
+      book: {
+        collection: ["detail"],
+        pk: {
+          field: "pk",
+          composite: ["isbn"],
+        },
+        sk: {
+          field: "sk",
+          composite: [],
+        },
+      },
+      author: {
+        collection: ["works"],
+        index: "gsi2pk-gsi2sk-index",
+        pk: {
+          field: "gsi2pk",
+          composite: ["authorLastName", "authorFirstName"],
+        },
+        sk: {
+          field: "gsi2sk",
+          composite: ["releaseDate"],
+        },
+      },
+      releases: {
+        collection: ["titles"],
+        index: "gsi3pk-gsi3sk-index",
+        pk: {
+          field: "gsi3pk",
+          composite: ["bookTitle"],
+        },
+        sk: {
+          field: "gsi3sk",
+          composite: ["releaseDate"],
+        },
+      },
+    },
+  },
+  { table },
+);
+```
+
+### Copy
+
+The "copy" entity represents a single physical copy of a book on the library's shelves. It shares its partition key (`isbn`) with its book, which allows the `detail` collection to return a book, its copies, and its genres in one query.
+
+A copy tracks its own loan. While a copy is checked out `memberId` identifies the borrower and `loanEndDate` holds the due date. When a copy is on the shelf it has no `memberId`, which keeps it out of the `loans` index entirely, and `loanEndDate` holds the text `AVAILABLE` (the attribute's default).
+
+```typescript
+// A copy is on loan when `loanEndDate` holds its due date, and on the shelf
+// when it holds this value. Dates (YYYY-MM-DD) sort before "AVAILABLE".
+const COPY_IS_AVAILABLE = "AVAILABLE";
+
+const copy = new Entity(
+  {
+    model: {
+      entity: "copy",
+      version: "1",
+      service: "library",
+    },
+    attributes: {
       isbn: {
         type: "string",
         required: true,
       },
-      loanStartDate: {
+      copyId: {
         type: "string",
-      },
-      loanEndDate: {
-        type: "string",
+        required: true,
       },
       memberId: {
         type: "string",
+      },
+      loanStartDate: {
+        type: "string",
+        validate: /^\d{4}-\d{2}-\d{2}$/,
+      },
+      loanEndDate: {
+        type: "string",
+        default: COPY_IS_AVAILABLE,
+        validate: /^(\d{4}-\d{2}-\d{2}|AVAILABLE)$/,
       },
     },
     indexes: {
@@ -147,7 +218,7 @@ const book = new Entity(
         },
         sk: {
           field: "sk",
-          composite: ["bookId"],
+          composite: ["copyId"],
         },
       },
       loans: {
@@ -162,28 +233,15 @@ const book = new Entity(
           composite: ["loanEndDate"],
         },
       },
-      author: {
-        collection: ["works"],
+      availability: {
         index: "gsi2pk-gsi2sk-index",
         pk: {
           field: "gsi2pk",
-          composite: ["authorLastName", "authorFirstName"],
+          composite: ["isbn"],
         },
         sk: {
           field: "gsi2sk",
           composite: ["loanEndDate"],
-        },
-      },
-      releases: {
-        collection: ["titles"],
-        index: "gsi3pk-gsi3sk-index",
-        pk: {
-          field: "gsi3pk",
-          composite: ["bookTitle"],
-        },
-        sk: {
-          field: "gsi3sk",
-          composite: ["releaseDate"],
         },
       },
     },
@@ -365,6 +423,7 @@ import { Service } from "electrodb";
 const library = new Service({
   author,
   book,
+  copy,
   genre,
   member,
 });
@@ -372,9 +431,7 @@ const library = new Service({
 
 ## Access Patterns
 
-### Get all copies of books by the authors last name
-
-this same query can be used to get unique books (instead of individual copies) because this entity is denormalized.
+### Get all authors by last name
 
 > The **Entities**, **Service**, and **Table Definition** tabs show the setup this example runs against, and the generated parameters below are produced live by executing the example.
 
@@ -390,7 +447,7 @@ this same query can be used to get unique books (instead of individual copies) b
 
 ### Get author details, books, and genres
 
-Retrieves author details, books (or available copies), and genres by author full name.
+Retrieves author details, books, and genres by author full name.
 
 You can then create your own structure using all the returned records
 
@@ -400,45 +457,47 @@ You can then create your own structure using all the returned records
 
 <LiveExample name="library-system-copies-by-isbn" />
 
-### Get all the books on loan to a specific member
+### Get all the copies on loan to a specific member
 
 <LiveExample name="library-system-member-loans" />
 
-### Get all overdue books by memberId
+### Get all overdue copies by memberId
+
+A loan is overdue when its due date is before today. Copies that are not on loan have no `memberId`, so they never appear in this index.
 
 <LiveExample name="library-system-overdue-books" />
 
-### Get number of books checked out by user
+### Get number of copies checked out by user
 
 <LiveExample name="library-system-loan-count" />
 
-### Get member information and their checked out books
+### Get member information and their checked out copies
 
 <LiveExample name="library-system-account-collection" />
 
-### Get all books/copies by an author's full name.
+### Get all books by an author's full name.
 
-This is a duplicate access pattern for this entity, but it allows for additional access patterns, including a cross-entity collection
+Books are returned in order of their release date. This index is also what places books in the cross-entity `works` collection
 
 <LiveExample name="library-system-copies-by-author" />
 
-### Get all copies available to be checked out.
+### Get all copies of a book available to be checked out.
 
-Our loanEndDate property either holds the date the book is due or the text 'AVAILABLE'
+Our loanEndDate property either holds the date the copy is due or the text 'AVAILABLE'
 
 <LiveExample name="library-system-available-copies" />
 
-### Get all copies NOT available to be checked out.
+### Get all copies of a book NOT available to be checked out.
 
 If a copy is checked out the loanEndDate value will be a date value. Date values have a format: YYYY-MM-DD which will sort _before_ 'AVAILABLE', so any copy with a loanEndDate < 'AVAILABLE' will be checked out
 
 <LiveExample name="library-system-unavailable-copies" />
 
-### Get books/copies by title
+### Get books by title
 
 <LiveExample name="library-system-books-by-title" />
 
-### Get books/copies by title and partial release date
+### Get books by title and partial release date
 
 Queries can be provided partially like just the year, the year and month, etc.
 
@@ -452,7 +511,7 @@ Queries can be provided partially like just the year, the year and month, etc.
 
 <LiveExample name="library-system-book-subgenres" />
 
-### Get a book and its genres by isbn or book title
+### Get a book, its copies, and its genres by isbn, or books and genres by title
 
 <LiveExample name="library-system-detail-collection" />
 

@@ -5,9 +5,9 @@ const results = await library.collections
   .go()
   .then((result) => {
     const [member] = result.data.member;
-    const books = result.data.book;
+    const copies = result.data.copy;
     return {
       member,
-      books,
+      copies,
     };
   });

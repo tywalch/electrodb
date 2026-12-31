@@ -4,8 +4,16 @@ import { task } from "./entities";
 
 type CreateTaskItem = CreateEntityItem<typeof task>;
 
-function createNewTask(item: CreateTaskItem) {
-  return taskManager.entities.task.put(item).go();
+// `create` only writes when no task with the same name exists in the project,
+// so two callers can never silently overwrite one another.
+async function createNewTask(item: CreateTaskItem) {
+  const { rejected, data } = await taskManager.entities.task
+    .create(item)
+    .go({ returnOnConditionCheckFailure: true });
+
+  return rejected
+    ? { created: false as const }
+    : { created: true as const, task: data };
 }
 
 const newTask = await createNewTask({

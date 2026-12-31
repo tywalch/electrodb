@@ -81,13 +81,16 @@ export const Repository = new Entity(
         type: "set",
         items: "string",
       },
-      followers: {
-        type: "set",
-        items: "string",
+      followerCount: {
+        type: "number",
+        required: true,
+        default: 0,
       },
-      stars: {
-        type: "set",
-        items: "string",
+      // the last issue/pull request number handed out for this repository
+      ticketCount: {
+        type: "number",
+        required: true,
+        default: 0,
       },
       createdAt: {
         type: "string",
@@ -144,12 +147,6 @@ export function createMockRepository(
     repoOwner: faker.internet.userName(),
     defaultBranch: "main",
     description: faker.lorem.paragraph(),
-    followers: new Array(faker.number.int({ min: 1, max: 10 }))
-      .fill({})
-      .map(() => faker.internet.userName()),
-    stars: new Array(faker.number.int({ min: 1, max: 10 }))
-      .fill({})
-      .map(() => faker.internet.userName()),
     topics: new Array(faker.number.int({ min: 1, max: 3 }))
       .fill({})
       .map(() => faker.hacker.adjective()),
