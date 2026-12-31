@@ -3585,7 +3585,7 @@ class Entity {
         facets[attribute] = attributes[attribute];
         indexes.forEach((definition) => {
           // composite indexes do not have keys
-          if (definition.type === IndexTypes.composite) {
+          if (this._getIndexType(definition.index) === IndexTypes.composite) {
             return;
           }
 

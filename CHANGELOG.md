@@ -684,3 +684,7 @@ All notable changes to this project will be documented in this file. Breaking ch
 ## [3.9.3]
 ### Changed
 - `formatResponse` now constructs its `ElectroError` stack trace lazily in the error path instead of on every successful response, avoiding an unnecessary `Error` allocation on the happy path for read-heavy workloads. [[#587]](https://github.com/tywalch/electrodb/issues/587)
+
+## [3.9.4]
+### Fixed
+- [Issue #593](https://github.com/tywalch/electrodb/issues/593); Removing an attribute that belongs to a `type: "composite"` index no longer adds an empty attribute name to the update's `REMOVE` clause, which DynamoDB rejected.
