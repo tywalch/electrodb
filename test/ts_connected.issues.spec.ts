@@ -1,6 +1,8 @@
 // @ts-expect-error
 process.env.AWS_NODEJS_CONNECTION_REUSE_ENABLED = 1;
 import DynamoDB from "aws-sdk/clients/dynamodb";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { v4 as uuid } from "uuid";
 import { expect } from "chai";
 import { Entity } from "../";
@@ -274,3 +276,88 @@ describe("Issue #530", () => {
     expect(result.data).to.deep.equal(record);
   })
 })
+describe("Issue #590", () => {
+  const v3Client = DynamoDBDocumentClient.from(
+    new DynamoDBClient({
+      region: "us-east-1",
+      endpoint: process.env.LOCAL_DYNAMO_ENDPOINT ?? "http://localhost:8000",
+      credentials: {
+        accessKeyId: "test",
+        secretAccessKey: "test",
+      },
+    }),
+  );
+
+  // neither the entity nor the service is given a client, only `.go()` is
+  function createEntity() {
+    return new Entity(
+      {
+        model: { entity: "issue590", service: uuid(), version: "1" },
+        attributes: {
+          id: { type: "string" },
+          tags: { type: "set", items: "string" },
+          scores: { type: "set", items: "number" },
+          meta: {
+            type: "map",
+            properties: { labels: { type: "set", items: "string" } },
+          },
+        },
+        indexes: {
+          primary: {
+            pk: { field: "pk", composite: ["id"] },
+            sk: { field: "sk", composite: [] },
+          },
+        },
+      },
+      { table },
+    );
+  }
+
+  async function getItem(entity: ReturnType<typeof createEntity>, id: string) {
+    const { data } = await entity.get({ id }).go({ client: v3Client });
+    return data;
+  }
+
+  const item = (id: string) => ({
+    id,
+    tags: ["a"],
+    scores: [1],
+    meta: { labels: ["b"] },
+  });
+
+  for (const method of ["create", "put", "upsert"] as const) {
+    it(`should write sets with ${method} when the client is only passed to go`, async () => {
+      const entity = createEntity();
+      const id = uuid();
+
+      await (entity as any)[method](item(id)).go({ client: v3Client });
+
+      expect(await getItem(entity, id)).to.deep.equal(item(id));
+    });
+  }
+
+  it("should add to and delete from sets when the client is only passed to go", async () => {
+    const entity = createEntity();
+    const id = uuid();
+    await entity.put(item(id)).go({ client: v3Client });
+
+    await entity
+      .patch({ id })
+      .add({ tags: ["c"] })
+      .delete({ scores: [1] })
+      .go({ client: v3Client });
+
+    const data = await getItem(entity, id);
+    expect(data?.tags).to.have.members(["a", "c"]);
+    expect(data?.scores).to.be.undefined;
+  });
+
+  it("should batch write sets when the client is only passed to go", async () => {
+    const entity = createEntity();
+    const id = uuid();
+
+    await entity.put([item(id)]).go({ client: v3Client });
+
+    expect(await getItem(entity, id)).to.deep.equal(item(id));
+  });
+});

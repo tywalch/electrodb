@@ -518,7 +518,8 @@ class Entity {
     const dynamoDBMethod = MethodTypeTranslation[method];
     const client = config.client || this.client;
     const clientOptions = { abortSignal: config.abortSignal };
-    return client[dynamoDBMethod](params, clientOptions)
+    const clientParams = c.formatClientParams(params, client);
+    return client[dynamoDBMethod](clientParams, clientOptions)
       .promise()
       .then((results) => {
         notifyQuery();
