@@ -1,73 +1,132 @@
 # compiled.source snapshot: nested-containers — regenerate with UPDATE_SNAPSHOTS=1 npx mocha test/offline.compile.spec.js, review the diff, commit
 "use strict";
-return function fromDocument(item, filter) {
+return function format(item, keys, ops, filter) {
+  var names = h[0];
+  var length = keys.length;
+  var stored = new Array(length);
+  for (var i = 0; i < length; i++) stored[i] = item[keys[i]];
   var out = {};
-  var v0 = item["id"];
-  if (v0 !== undefined && (filter == null || filter.has("id"))) out["id"] = unformat[0](v0);
-  var v1 = item["s"];
-  if (v1 !== undefined && (filter == null || filter.has("s"))) out["s"] = v1;
-  var v2 = item["n"];
-  if (v2 !== undefined && (filter == null || filter.has("n"))) out["n"] = v2;
-  var v3 = item["m"];
-  if (v3 !== undefined && (filter == null || filter.has("m"))) {
-    var r4 = {};
-    var v5 = v3["a_f"];
-    if (v5 !== undefined) r4["alias"] = v5;
-    var v6 = v3["ls"];
-    if (v6 !== undefined) {
-      var r7 = [];
-      {
-        const values = v6;
-        for (const v8 of values) {
-          {
-            var r9 = {};
-            var v10 = v8["q_f"];
-            if (v10 !== undefined) r9["q"] = v10;
-            r7.push(r9);
+  for (i = 0; i < length; i++) {
+    var op = ops[i];
+    if (op === -1) continue;
+    var value = stored[i];
+    switch (op) {
+      case 0: {
+        var u0 = h[1](value);
+        value = u0;
+        break;
+      }
+      case 3: {
+        var r1 = undefined;
+        if (value !== undefined) {
+          var m2 = {};
+          if (value["a_f"] !== undefined) {
+            var c3 = value["a_f"];
+            m2["alias"] = c3;
           }
+          if (value["hidStr"] !== undefined) value["hidStr"];
+          if (value["hidSet"] !== undefined) value["hidSet"];
+          if (value["ls"] !== undefined) {
+            var c4 = value["ls"];
+            var l5 = [];
+            {
+              const values = c4;
+              for (const e6 of values) {
+                var r7 = undefined;
+                if (e6 !== undefined) {
+                  var m8 = {};
+                  if (e6["q_f"] !== undefined) {
+                    var c9 = e6["q_f"];
+                    m8["q"] = c9;
+                  }
+                  r7 = m8;
+                }
+                if (r7 !== undefined) l5.push(r7);
+              }
+            }
+            m2["ls"] = l5;
+          }
+          if (value["innerAny"] !== undefined) {
+            var c10 = value["innerAny"];
+            m2["innerAny"] = c10;
+          }
+          if (value["st"] !== undefined) {
+            var c11 = value["st"];
+            var s12 = h[2](c11);
+            if (s12 !== undefined) m2["st"] = s12;
+          }
+          r1 = m2;
         }
+        value = r1;
+        break;
       }
-      r4["ls"] = r7;
-    }
-    var v11 = v3["innerAny"];
-    if (v11 !== undefined) r4["innerAny"] = v11;
-    var v12 = v3["st"];
-    if (v12 !== undefined) r4["st"] = fromSet(v12);
-    out["m"] = r4;
-  }
-  var v13 = item["l"];
-  if (v13 !== undefined && (filter == null || filter.has("l"))) out["l"] = v13;
-  var v14 = item["lm"];
-  if (v14 !== undefined && (filter == null || filter.has("lm"))) {
-    var r15 = [];
-    {
-      const values = v14;
-      for (const v16 of values) {
-        {
-          var r17 = {};
-          var v18 = v16["q"];
-          if (v18 !== undefined) r17["q"] = v18;
-          r15.push(r17);
+      case 4: {
+        var r13;
+        if (value === undefined) {
+          r13 = [];
+        } else {
+          var l14 = h[3](value);
+          r13 = l14;
         }
+        value = r13;
+        break;
+      }
+      case 5: {
+        var r15;
+        if (value === undefined) {
+          r15 = [];
+        } else {
+          var l16 = [];
+          {
+            const values = value;
+            for (const e17 of values) {
+              var r18 = undefined;
+              if (e17 !== undefined) {
+                var m19 = {};
+                if (e17["q"] !== undefined) {
+                  var c20 = e17["q"];
+                  m19["q"] = c20;
+                }
+                r18 = m19;
+              }
+              if (r18 !== undefined) l16.push(r18);
+            }
+          }
+          r15 = l16;
+        }
+        value = r15;
+        break;
+      }
+      case 6: {
+        var r21;
+        if (value === undefined) {
+          r21 = [];
+        } else {
+          var l22 = [];
+          {
+            const values = value;
+            for (const e23 of values) {
+              var s24 = h[2](e23);
+              if (s24 !== undefined) l22.push(s24);
+            }
+          }
+          r21 = l22;
+        }
+        value = r21;
+        break;
+      }
+      case 7: {
+        var s25 = h[2](value);
+        value = s25;
+        break;
+      }
+      case 8: {
+        continue;
       }
     }
-    out["lm"] = r15;
+    var name = names[op];
+    if (filter === null || filter.has(name)) out[name] = value;
   }
-  var v19 = item["lset"];
-  if (v19 !== undefined && (filter == null || filter.has("lset"))) {
-    var r20 = [];
-    {
-      const values = v19;
-      for (const v21 of values) {
-        r20.push(fromSet(v21));
-      }
-    }
-    out["lset"] = r20;
-  }
-  var v22 = item["topSet"];
-  if (v22 !== undefined && (filter == null || filter.has("topSet"))) out["topSet"] = fromSet(v22);
-  var v23 = item["anyv"];
-  if (v23 !== undefined && (filter == null || filter.has("anyv"))) out["anyv"] = v23;
   return out;
 };
-//# sourceURL=electrodb-jit-format.js
+//# sourceURL=electrodb-compiled-format-m2-generic.js

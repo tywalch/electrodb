@@ -1,27 +1,51 @@
-"use strict";
+import path from "path";
+import fs from "fs";
+import { execFileSync } from "child_process";
+import { expect } from "chai";
+import { TABLE, registry, type RegisteredModel } from "./models/compile.models";
+import {
+  Entity,
+  Service,
+  isObject,
+  isThrownError,
+  messageOf,
+  read,
+  type AttributeDefinition,
+  type AttributeDefinitions,
+  type AttributeFilter,
+  type ClientMethodName,
+  type CompiledFormatter,
+  type DocumentClientDouble,
+  type FormatModule,
+  type InternalEntity,
+  type InternalService,
+  type Item,
+  type ModelDefinition,
+  type RetrievalOptions,
+  type ThrownError,
+} from "./support/compile-types";
 
-const path = require("path");
-const fs = require("fs");
-const { execFileSync } = require("child_process");
-const { expect } = require("chai");
-const { Entity } = require("../src/entity");
-const { Service } = require("../src/service");
-const { DynamoDBSet } = require("../src/set");
-const c = require("../src/client");
-const { TABLE, registry } = require("./models/compile.models.js");
+// the parameters `put()` builds
+type PutParams = { Item: Item };
+
+// `DynamoDBSet` in src/set.js
+type DynamoDBSetConstructor = new (list: unknown[], type: string) => object;
+const DynamoDBSet: DynamoDBSetConstructor = require("../src/set").DynamoDBSet;
 
 const FORMAT_PATH = path.resolve(__dirname, "../src/format.js");
-const format = require("../src/format.js");
+const format: FormatModule = require("../src/format.js");
 
 describe("JIT compiled item formatter", () => {
   describe("A. module surface (src/format.js)", () => {
-    it("exports { supportsCompilation, isCompilable, compileDocumentFormatter, runtime }", () => {
+    it("exports { supportsCompilation, isCompilable, compileDocumentFormatter }", () => {
+      expect(Object.keys(format).sort()).to.deep.equal([
+        "compileDocumentFormatter",
+        "isCompilable",
+        "supportsCompilation",
+      ]);
       expect(format.supportsCompilation).to.be.a("function");
       expect(format.isCompilable).to.be.a("function");
       expect(format.compileDocumentFormatter).to.be.a("function");
-      expect(format.runtime).to.be.an("object");
-      expect(format.runtime.fromSet, "runtime.fromSet").to.be.a("function");
-      expect(format.runtime.hasOwn, "runtime.hasOwn").to.be.a("function");
     });
 
     it("supportsCompilation() returns true where new Function works", () => {
@@ -30,48 +54,14 @@ describe("JIT compiled item formatter", () => {
       expect(format.supportsCompilation()).to.equal(true);
     });
 
-    it("runtime.hasOwn: own-key check, undefined-value and inherited-prop aware", () => {
-      const proto = { inherited: 1 };
-      const obj = Object.create(proto);
-      obj.present = undefined;
-      expect(format.runtime.hasOwn(obj, "present")).to.equal(true);
-      expect(format.runtime.hasOwn(obj, "inherited")).to.equal(false);
-      expect(format.runtime.hasOwn(obj, "missing")).to.equal(false);
-      expect(format.runtime.hasOwn(Object.create(null), "x")).to.equal(false);
-    });
-
-    it("runtime.fromSet: fromDDBSet duck-typing order (EC-39)", () => {
-      const { fromSet } = format.runtime;
-      expect(fromSet({ wrapperName: "Set", values: ["x", "y"] })).to.deep.equal(
-        ["x", "y"],
-      );
-      expect(fromSet(new DynamoDBSet(["a", "b"], "string"))).to.deep.equal([
-        "a",
-        "b",
-      ]);
-      expect(fromSet(new Set(["b", "a"]))).to.deep.equal(["b", "a"]);
-      const arr = ["k"];
-      expect(
-        fromSet(arr),
-        "arrays pass through unchanged (same reference)",
-      ).to.equal(arr);
-      const obj = { foo: 1 };
-      expect(fromSet(obj), "plain objects pass through unchanged").to.equal(
-        obj,
-      );
-      expect(fromSet("zz")).to.equal("zz");
-      expect(fromSet(7)).to.equal(7);
-      expect(fromSet(null)).to.equal(null);
-      expect(fromSet(undefined)).to.equal(undefined);
-    });
-
     it("compiled.source ends with the sourceURL marker", () => {
-      const compiled = getCompiled(pair("orderRemapTorture").jit, "sourceURL");
-      expect(
-        compiled.source
-          .trimEnd()
-          .endsWith("//# sourceURL=electrodb-jit-format.js"),
-      ).to.equal(true);
+      const compiled = getCompiled({
+        entity: pair("orderRemapTorture").jit,
+        label: "sourceURL",
+      });
+      expect(compiled.source.trimEnd()).to.match(
+        /\/\/# sourceURL=electrodb-compiled-format-[\w.-]+-generic\.js$/,
+      );
     });
   });
 
@@ -88,6 +78,9 @@ describe("JIT compiled item formatter", () => {
         );
         if (def.eligible) {
           expect(result, name).to.be.an("object");
+          if (result === null) {
+            throw new Error(`${name} did not compile`);
+          }
           expect(result.fromDocument).to.be.a("function");
           expect(result.source).to.be.a("string");
         } else {
@@ -119,19 +112,22 @@ describe("JIT compiled item formatter", () => {
       const b = format.compileDocumentFormatter(schema);
       expect(a).to.be.an("object");
       expect(b).to.be.an("object");
+      if (a === null || b === null) {
+        throw new Error("the schema did not compile");
+      }
       expect(a.source, "temp-name counters must reset per compile").to.equal(
         b.source,
       );
     });
 
     it("gate does not miss a user getter hidden by a traverser path collision", () => {
-      const model = {
+      const model: ModelDefinition = {
         model: { entity: "collideget", service: "compilespec", version: "1" },
         attributes: {
           id: { type: "string" },
           map: {
             type: "map",
-            properties: { cf: { type: "string", get: (v) => v + "!!" } },
+            properties: { cf: { type: "string", get: (v) => `${v}!!` } },
           },
           other: {
             type: "map",
@@ -148,13 +144,19 @@ describe("JIT compiled item formatter", () => {
       const plain = new Entity(model, { table: TABLE });
       const jit = new Entity(model, { table: TABLE, compile: true });
 
-      expectNotCompiled(jit, "user-getter-behind-collision");
+      expectNotCompiled({ entity: jit, label: "user-getter-behind-collision" });
 
       const item = { id: "1", map: { cf: "hello" }, other: { cf: "world" } };
       const viaJit = jit.parse({ Attributes: item });
       const viaPlain = plain.parse({ Attributes: item });
-      expectSame(viaJit.data, viaPlain.data, "collision-getter parity");
-      expect(viaJit.data.map.cf).to.equal("hello!!");
+      expectSame({
+        actual: viaJit.data,
+        expected: viaPlain.data,
+        label: "collision-getter parity",
+      });
+      expect(read({ from: viaJit.data, path: ["map", "cf"] })).to.equal(
+        "hello!!",
+      );
     });
   });
 
@@ -195,8 +197,8 @@ describe("JIT compiled item formatter", () => {
         def.eligible ? "!== null" : "=== null"
       } under compile:true (${def.why})`, () => {
         const entity = new Entity(def.model, { table: TABLE, compile: true });
-        if (def.eligible) getCompiled(entity, name);
-        else expectNotCompiled(entity, name);
+        if (def.eligible) getCompiled({ entity, label: name });
+        else expectNotCompiled({ entity, label: name });
       });
     }
 
@@ -204,7 +206,7 @@ describe("JIT compiled item formatter", () => {
       const entity = new Entity(registry.orderRemapTorture.model, {
         table: TABLE,
       });
-      expectNotCompiled(entity, "default-off");
+      expectNotCompiled({ entity, label: "default-off" });
     });
 
     it("fix #11: Service({models}, {compile:true}) compiles model-joined members", () => {
@@ -215,8 +217,8 @@ describe("JIT compiled item formatter", () => {
         },
         { table: TABLE, compile: true },
       );
-      getCompiled(svc.entities.e1, "service-model-join e1");
-      getCompiled(svc.entities.e2, "service-model-join e2");
+      getCompiled({ entity: svc.entities.e1, label: "service-model-join e1" });
+      getCompiled({ entity: svc.entities.e2, label: "service-model-join e2" });
     });
 
     it("fix #11: pre-built Entity instance joins are a no-op for compile (already constructed)", () => {
@@ -228,28 +230,45 @@ describe("JIT compiled item formatter", () => {
         compile: true,
       });
       const svc = new Service({ e1, e2 }, { table: TABLE, compile: true });
-      expectNotCompiled(svc.entities.e1, "instance-join keeps its own mode");
-      getCompiled(svc.entities.e2, "instance-join keeps compiled mode");
+      expectNotCompiled({
+        entity: svc.entities.e1,
+        label: "instance-join keeps its own mode",
+      });
+      getCompiled({
+        entity: svc.entities.e2,
+        label: "instance-join keeps compiled mode",
+      });
     });
   });
 
   describe("D. dispatch predicate & config surface", () => {
-    function ownedItem(extra) {
+    function ownedItem(extra?: Item): Item {
       const p = pair("containerTorture");
-      const item = p.plain.put({ id: "d1", s: "sv", n: 2 }).params().Item;
+      const item = p.plain
+        .put({ id: "d1", s: "sv", n: 2 })
+        .params<PutParams>().Item;
       return Object.assign({}, item, extra || {});
     }
 
-    function withSpy(jit, label, fn) {
-      const compiled = getCompiled(jit, label);
+    type SpyCall = { item: Item; filter: AttributeFilter };
+
+    type WithSpyOptions = {
+      jit: InternalEntity;
+      label: string;
+      fn: (calls: SpyCall[]) => void;
+    };
+
+    function withSpy(options: WithSpyOptions): void {
+      const { jit, label, fn } = options;
+      const compiled = getCompiled({ entity: jit, label });
       const original = compiled.fromDocument;
-      const calls = [];
-      compiled.fromDocument = function (item, filter) {
+      const calls: SpyCall[] = [];
+      compiled.fromDocument = function (item: Item, filter: AttributeFilter) {
         calls.push({ item, filter });
         return original.call(this, item, filter);
       };
       try {
-        return fn(calls);
+        fn(calls);
       } finally {
         compiled.fromDocument = original;
       }
@@ -258,63 +277,90 @@ describe("JIT compiled item formatter", () => {
     it("EC-02: parse({Item}) with no options (data undefined) takes the compiled path and matches interpreted", () => {
       const p = pair("containerTorture");
       const item = ownedItem();
-      withSpy(p.jit, "EC-02", (calls) => {
-        const viaJit = p.jit.parse({ Item: item });
-        expect(calls.length).to.equal(1);
-        expect(calls[0].filter, "filter null when no attributes").to.equal(
-          null,
-        );
-        const viaPlain = p.plain.parse({ Item: item });
-        expectSame(viaJit.data, viaPlain.data, "EC-02 parity");
+      withSpy({
+        jit: p.jit,
+        label: "EC-02",
+        fn: (calls) => {
+          const viaJit = p.jit.parse({ Item: item });
+          expect(calls.length).to.equal(1);
+          expect(calls[0].filter, "filter null when no attributes").to.equal(
+            null,
+          );
+          const viaPlain = p.plain.parse({ Item: item });
+          expectSame({
+            actual: viaJit.data,
+            expected: viaPlain.data,
+            label: "EC-02 parity",
+          });
+        },
       });
     });
 
     it("EC-01: compiled path is never consulted for config.parse / data:'raw'", () => {
       const p = pair("containerTorture");
       const item = ownedItem();
-      withSpy(p.jit, "EC-01", (calls) => {
-        p.jit.parse({ Item: item }, { data: "raw" });
-        p.jit.parse({ Item: item }, { parse: () => ({ custom: true }) });
-        expect(calls.length).to.equal(0);
+      withSpy({
+        jit: p.jit,
+        label: "EC-01",
+        fn: (calls) => {
+          p.jit.parse({ Item: item }, { data: "raw" });
+          p.jit.parse({ Item: item }, { parse: () => ({ custom: true }) });
+          expect(calls.length).to.equal(0);
+        },
       });
     });
 
     it("EC-04: data:'includeKeys' (hydrate first pass) bails to interpreted and keeps key fields", () => {
       const p = pair("containerTorture");
       const item = ownedItem();
-      withSpy(p.jit, "EC-04", (calls) => {
-        const res = p.jit.parse({ Item: item }, { data: "includeKeys" });
-        expect(calls.length).to.equal(0);
-        expect(res.data).to.have.property("pk");
-        const viaPlain = p.plain.parse({ Item: item }, { data: "includeKeys" });
-        expectSame(res.data, viaPlain.data, "EC-04 parity");
+      withSpy({
+        jit: p.jit,
+        label: "EC-04",
+        fn: (calls) => {
+          const res = p.jit.parse({ Item: item }, { data: "includeKeys" });
+          expect(calls.length).to.equal(0);
+          expect(res.data).to.have.property("pk");
+          const viaPlain = p.plain.parse(
+            { Item: item },
+            { data: "includeKeys" },
+          );
+          expectSame({
+            actual: res.data,
+            expected: viaPlain.data,
+            label: "EC-04 parity",
+          });
+        },
       });
     });
 
     it("EC-03: attributes [] → null filter; ['s'] → Set filter reaches compiled fromDocument", () => {
       const p = pair("containerTorture");
       const item = ownedItem();
-      withSpy(p.jit, "EC-03", (calls) => {
-        const empty = p.jit.parse({ Item: item }, { attributes: [] });
-        expect(calls.length).to.equal(1);
-        expect(calls[0].filter, "[] → null filter").to.equal(null);
+      withSpy({
+        jit: p.jit,
+        label: "EC-03",
+        fn: (calls) => {
+          const empty = p.jit.parse({ Item: item }, { attributes: [] });
+          expect(calls.length).to.equal(1);
+          expect(calls[0].filter, "[] → null filter").to.equal(null);
 
-        const one = p.jit.parse({ Item: item }, { attributes: ["s"] });
-        expect(calls.length).to.equal(2);
-        expect(calls[1].filter, "['s'] → Set filter").to.be.instanceOf(Set);
-        expect([...calls[1].filter]).to.deep.equal(["s"]);
+          const one = p.jit.parse({ Item: item }, { attributes: ["s"] });
+          expect(calls.length).to.equal(2);
+          expect(calls[1].filter, "['s'] → Set filter").to.be.instanceOf(Set);
+          expect([...(calls[1].filter || [])]).to.deep.equal(["s"]);
 
-        expectSame(
-          empty.data,
-          p.plain.parse({ Item: item }, { attributes: [] }).data,
-          "EC-03 [] parity",
-        );
-        expectSame(
-          one.data,
-          p.plain.parse({ Item: item }, { attributes: ["s"] }).data,
-          "EC-03 ['s'] parity",
-        );
-        expect(one.data).to.deep.equal({ s: "sv" });
+          expectSame({
+            actual: empty.data,
+            expected: p.plain.parse({ Item: item }, { attributes: [] }).data,
+            label: "EC-03 [] parity",
+          });
+          expectSame({
+            actual: one.data,
+            expected: p.plain.parse({ Item: item }, { attributes: ["s"] }).data,
+            label: "EC-03 ['s'] parity",
+          });
+          expect(one.data).to.deep.equal({ s: "sv" });
+        },
       });
     });
 
@@ -326,24 +372,28 @@ describe("JIT compiled item formatter", () => {
         attributes: ["s", "n"],
         _returnAttributesFilter: filter,
       };
-      withSpy(p.jit, "fix1-cache", (calls) => {
-        p.jit.model.schema.formatItemForRetrieval(item, config);
-        p.jit.model.schema.formatItemForRetrieval(item, config);
-        expect(calls.length).to.equal(2);
-        expect(calls[0].filter).to.equal(filter);
-        expect(calls[1].filter, "same instance reused per item").to.equal(
-          filter,
-        );
+      withSpy({
+        jit: p.jit,
+        label: "fix1-cache",
+        fn: (calls) => {
+          p.jit.model.schema.formatItemForRetrieval(item, config);
+          p.jit.model.schema.formatItemForRetrieval(item, config);
+          expect(calls.length).to.equal(2);
+          expect(calls[0].filter).to.equal(filter);
+          expect(calls[1].filter, "same instance reused per item").to.equal(
+            filter,
+          );
+        },
       });
     });
 
     it("T1: attributes filter × watcher epilogue — artifact keys are pruned by the filter", () => {
-      const { oracle, actual } = expectParity(
-        "getterlessWatchers",
-        { a: "av" },
-        { attributes: ["a"] },
-        "T1",
-      );
+      const { oracle, actual } = expectParity({
+        name: "getterlessWatchers",
+        item: { a: "av" },
+        config: { attributes: ["a"] },
+        label: "T1",
+      });
       expect(Object.keys(oracle)).to.deep.equal(["a"]);
       expect(
         Object.keys(actual),
@@ -352,42 +402,51 @@ describe("JIT compiled item formatter", () => {
     });
 
     it("T2: attributes filter × cold branch — key-present-undefined pruned when unrequested", () => {
-      const { oracle, actual } = expectParity(
-        "containerTorture",
-        { s: undefined, n: 1 },
-        { attributes: ["n"] },
-        "T2",
-      );
-      expect(hasOwn(actual, "s")).to.equal(false);
-      expect(hasOwn(oracle, "s")).to.equal(false);
+      const { oracle, actual } = expectParity({
+        name: "containerTorture",
+        item: { s: undefined, n: 1 },
+        config: { attributes: ["n"] },
+        label: "T2",
+      });
+      expect(hasOwn({ o: actual, k: "s" })).to.equal(false);
+      expect(hasOwn({ o: oracle, k: "s" })).to.equal(false);
       expect(actual).to.deep.equal({ n: 1 });
     });
 
     it("EC-09: legacy includeKeys:true execution option does NOT include keys (data untouched) — compiled parity", () => {
       const p = pair("containerTorture");
       const item = ownedItem();
-      withSpy(p.jit, "EC-09", (calls) => {
-        const res = p.jit.parse({ Item: item }, { includeKeys: true });
-        expect(calls.length).to.equal(1);
-        expect(res.data).to.not.have.property("pk");
-        expect(res.data).to.not.have.property("sk");
-        expect(res.data).to.not.have.property("__edb_e__");
-        expectSame(
-          res.data,
-          p.plain.parse({ Item: item }, { includeKeys: true }).data,
-          "EC-09 parity",
-        );
+      withSpy({
+        jit: p.jit,
+        label: "EC-09",
+        fn: (calls) => {
+          const res = p.jit.parse({ Item: item }, { includeKeys: true });
+          expect(calls.length).to.equal(1);
+          expect(res.data).to.not.have.property("pk");
+          expect(res.data).to.not.have.property("sk");
+          expect(res.data).to.not.have.property("__edb_e__");
+          expectSame({
+            actual: res.data,
+            expected: p.plain.parse({ Item: item }, { includeKeys: true }).data,
+            label: "EC-09 parity",
+          });
+        },
       });
     });
 
-    it("EC-06: parse({Attributes:{s:undefined}}) → null (undefined dropped ⇒ empty ⇒ null), both paths", () => {
+    it("EC-06: parse({Attributes:{s:undefined}}) keeps the explicitly undefined attribute, both paths", () => {
       const p = pair("containerTorture");
-      getCompiled(p.jit, "EC-06");
+      getCompiled({ entity: p.jit, label: "EC-06" });
       const viaJit = p.jit.parse({ Attributes: { s: undefined } });
       const viaPlain = p.plain.parse({ Attributes: { s: undefined } });
 
-      expect(viaPlain.data, "interpreted: empty ⇒ null").to.equal(null);
-      expect(viaJit.data, "compiled: empty ⇒ null").to.equal(null);
+      expect(viaPlain.data).to.deep.equal({ s: undefined });
+      expect(hasOwn({ o: viaPlain.data, k: "s" })).to.equal(true);
+      expectSame({
+        actual: viaJit.data,
+        expected: viaPlain.data,
+        label: "EC-06",
+      });
     });
 
     it("EC-05: put echo formats request params through the compiled path (DynamoDBSet + prefixed keys)", async () => {
@@ -399,22 +458,22 @@ describe("JIT compiled item formatter", () => {
         client,
         compile: true,
       });
-      const compiled = getCompiled(jit, "EC-05");
+      const compiled = getCompiled({ entity: jit, label: "EC-05" });
 
       const params = plain
         .put({ id: "42", code: "A#1", other: "o", tags: ["t1", "t2"] })
-        .params();
+        .params<PutParams>();
       expect(
-        params.Item.tags && params.Item.tags.wrapperName,
+        read({ from: params.Item, path: ["tags", "wrapperName"] }),
         "fixture: set attr serialized as DynamoDBSet",
       ).to.equal("Set");
       expect(params.Item.pk).to.equal("user#42");
 
       let calls = 0;
       const original = compiled.fromDocument;
-      compiled.fromDocument = function (...args) {
+      compiled.fromDocument = function (item: Item, filter: AttributeFilter) {
         calls += 1;
-        return original.apply(this, args);
+        return original.call(this, item, filter);
       };
       let jitRes, plainRes;
       try {
@@ -428,7 +487,11 @@ describe("JIT compiled item formatter", () => {
         compiled.fromDocument = original;
       }
       expect(calls).to.be.greaterThan(0);
-      expectSame(jitRes.data, plainRes.data, "EC-05 put-echo parity");
+      expectSame({
+        actual: jitRes.data,
+        expected: plainRes.data,
+        label: "EC-05 put-echo parity",
+      });
 
       expect(plainRes.data).to.deep.equal({
         id: "user#42",
@@ -443,12 +506,12 @@ describe("JIT compiled item formatter", () => {
       const e2def = registry.collectionMemberE2;
       const item1 = new Entity(e1def.model, { table: TABLE })
         .put({ prop1: "p1", prop2: "a", prop3: "x1" })
-        .params().Item;
+        .params<PutParams>().Item;
       const item2 = new Entity(e2def.model, { table: TABLE })
         .put({ prop1: "p1", prop2: "b", prop3: "x2" })
-        .params().Item;
+        .params<PutParams>().Item;
 
-      const mkService = (compile) => {
+      const mkService = (compile: boolean) => {
         const { client } = mockClient({
           query: () => ({ Items: [item1, item2] }),
         });
@@ -462,14 +525,17 @@ describe("JIT compiled item formatter", () => {
       };
       const jitSvc = mkService(true);
       const plainSvc = mkService(false);
-      const compiled1 = getCompiled(jitSvc.entities.e1, "EC-07 e1");
-      getCompiled(jitSvc.entities.e2, "EC-07 e2");
+      const compiled1 = getCompiled({
+        entity: jitSvc.entities.e1,
+        label: "EC-07 e1",
+      });
+      getCompiled({ entity: jitSvc.entities.e2, label: "EC-07 e2" });
 
       let calls = 0;
       const original = compiled1.fromDocument;
-      compiled1.fromDocument = function (...args) {
+      compiled1.fromDocument = function (item: Item, filter: AttributeFilter) {
         calls += 1;
-        return original.apply(this, args);
+        return original.call(this, item, filter);
       };
       let jitRes, plainRes;
       try {
@@ -479,7 +545,11 @@ describe("JIT compiled item formatter", () => {
         compiled1.fromDocument = original;
       }
       expect(calls).to.be.greaterThan(0);
-      expectSame(jitRes.data, plainRes.data, "EC-07 collection parity");
+      expectSame({
+        actual: jitRes.data,
+        expected: plainRes.data,
+        label: "EC-07 collection parity",
+      });
       expect(plainRes.data, "oracle sanity").to.deep.equal({
         e1: [{ prop1: "p1", prop2: "a", prop3: "x1" }],
         e2: [{ prop1: "p1", prop2: "b", prop3: "x2" }],
@@ -488,10 +558,7 @@ describe("JIT compiled item formatter", () => {
   });
 
   describe("E. behavior parity — top-level remap & scalars", () => {
-    it("EC-11: compiled top-level key order is SCHEMA order (documented divergence); key SETS match interpreted", () => {
-      const p = pair("orderRemapTorture");
-      const compiled = getCompiled(p.jit, "EC-11");
-
+    it("EC-11: top-level key order is the stored item's key order in both paths", () => {
       const item = {
         s: "sv",
         anyv: { a: 1 },
@@ -503,177 +570,173 @@ describe("JIT compiled item formatter", () => {
         en: "TWO",
         storeLocationId: "junk-unmodeled",
       };
-      const out = compiled.fromDocument(item, null);
-      const oracle = interpret(p.plain, item, {});
-
-      expect(Object.keys(out).sort()).to.deep.equal(Object.keys(oracle).sort());
-      const schemaOrder = Object.keys(
-        registry.orderRemapTorture.model.attributes,
-      );
-      const expectedOrder = schemaOrder.filter((name) => hasOwn(out, name));
-      expect(Object.keys(out)).to.deep.equal(expectedOrder);
-      expectSame(out, oracle, "EC-11 value parity");
+      const { oracle, actual } = expectParity({
+        name: "orderRemapTorture",
+        item,
+        label: "EC-11",
+      });
+      // "0" sorts first because integer-like keys always do
+      expect(Object.keys(oracle)).to.deep.equal([
+        "0",
+        "s",
+        "anyv",
+        'we"ird\n${x}',
+        "num",
+        "bool",
+        "en",
+      ]);
+      expect(Object.keys(actual)).to.deep.equal(Object.keys(oracle));
     });
 
     it("EC-11/EC-30: nested map key order is schema property order in BOTH paths (exact parity)", () => {
       const p = pair("containerTorture");
-      const compiled = getCompiled(p.jit, "EC-11-nested");
+      const compiled = getCompiled({ entity: p.jit, label: "EC-11-nested" });
       const item = {
         m: { st: new Set([2, 1]), a_f: "A", innerAny: 9, ls: [{ q_f: "Q" }] },
       };
       const out = compiled.fromDocument(item, null);
-      const oracle = interpret(p.plain, item, {});
+      const oracle = interpret({ entity: p.plain, item, config: {} });
       expect(
-        Object.keys(oracle.m),
+        keysOf(oracle.m),
         "oracle sanity: interpreted nested order is schema order",
       ).to.deep.equal(["alias", "ls", "innerAny", "st"]);
-      expect(Object.keys(out.m)).to.deep.equal(Object.keys(oracle.m));
-      expectSame(out, oracle, "EC-30 parity");
+      expect(keysOf(out.m)).to.deep.equal(keysOf(oracle.m));
+      expectSame({ actual: out, expected: oracle, label: "EC-30 parity" });
     });
 
-    it("EC-12: proto-named unmodeled fields — interpreted leaks garbage keys, compiled DROPS them (documented divergence)", () => {
-      const p = pair("containerTorture");
-      const compiled = getCompiled(p.jit, "EC-12");
+    it("EC-12: unmodeled fields named like Object.prototype members keep their legacy mapping in both paths", () => {
       const item = {
         s: "v",
         constructor: "evil",
         hasOwnProperty: "evil2",
         toString: "evil3",
       };
-      const oracle = interpret(p.plain, item, {});
-
+      const { oracle } = expectParity({
+        name: "containerTorture",
+        item,
+        label: "EC-12",
+      });
       expect(Object.keys(oracle)).to.deep.equal([
         "s",
         "function Object() { [native code] }",
         "function hasOwnProperty() { [native code] }",
         "function toString() { [native code] }",
       ]);
-      const out = compiled.fromDocument(item, null);
-      expect(out, "compiled emits only modeled attrs").to.deep.equal({
-        s: "v",
-      });
     });
 
-    it("EC-12b: proto-shadowing stored keys (toString/valueOf/constructor/hasOwnProperty) — compiled DROPS them; downstream {Attributes} flips object to null (documented divergence)", () => {
-      const p = pair("containerTorture");
-      const compiled = getCompiled(p.jit, "EC-12b");
+    it("EC-12b: an item of only proto-named keys is not empty, so {Attributes} stays an object in both paths", () => {
       const item = {
         constructor: "c",
         toString: "t",
         valueOf: "v",
         hasOwnProperty: "h",
       };
-      const oracle = interpret(p.plain, item, {});
-      expect(
-        Object.keys(oracle),
-        "oracle drift — interpreted leak changed, re-pin",
-      ).to.deep.equal([
+      const { oracle } = expectParity({
+        name: "containerTorture",
+        item,
+        label: "EC-12b",
+      });
+      expect(Object.keys(oracle)).to.deep.equal([
         "function Object() { [native code] }",
         "function toString() { [native code] }",
         "function valueOf() { [native code] }",
         "function hasOwnProperty() { [native code] }",
       ]);
-      expect(compiled.fromDocument(item, null)).to.deep.equal({});
 
+      const p = pair("containerTorture");
       const viaPlain = p.plain.parse({ Attributes: { constructor: "evil" } });
       const viaJit = p.jit.parse({ Attributes: { constructor: "evil" } });
-      expect(viaPlain.data, "interpreted non-null").to.deep.equal({
+      expect(viaPlain.data).to.deep.equal({
         "function Object() { [native code] }": "evil",
       });
-      expect(viaJit.data, "compiled → null").to.equal(null);
+      expectSame({
+        actual: viaJit.data,
+        expected: viaPlain.data,
+        label: "EC-12b parse",
+      });
     });
 
-    it("EC-10: inherited enumerable props — interpreted drops them, compiled reads item[field] (documented divergence)", () => {
-      const p = pair("containerTorture");
-      const compiled = getCompiled(p.jit, "EC-10");
+    it("EC-10: inherited and non-enumerable properties are ignored in both paths", () => {
       const item = Object.create({ s: "inherited" });
-      const oracle = interpret(p.plain, item, {});
-      expect(
-        oracle,
-        "oracle sanity: Object.entries never sees inherited props",
-      ).to.deep.equal({});
-      const out = compiled.fromDocument(item, null);
-      expect(
-        out,
-        "compiled item[field] reads inherited values (EC-10 ruling)",
-      ).to.deep.equal({ s: "inherited" });
+      Object.defineProperty(item, "l", { value: ["x"], enumerable: false });
+      item.n = 1;
+      const { oracle } = expectParity({
+        name: "containerTorture",
+        item,
+        label: "EC-10",
+      });
+      expect(oracle).to.deep.equal({ n: 1 });
     });
 
     it("EC-14: injection-probe attribute names/fields round-trip inertly through generated code", () => {
       const p = pair("orderRemapTorture");
-      const compiled = getCompiled(p.jit, "EC-14");
+      const compiled = getCompiled({ entity: p.jit, label: "EC-14" });
       const item = { 'f"\\\n${y}': "inj", zero_f: "z0" };
       const out = compiled.fromDocument(item, null);
-      const oracle = interpret(p.plain, item, {});
+      const oracle = interpret({ entity: p.plain, item, config: {} });
       expect(oracle).to.deep.equal({ 0: "z0", 'we"ird\n${x}': "inj" });
-      expectSame(out, oracle, "EC-14 parity");
+      expectSame({ actual: out, expected: oracle, label: "EC-14 parity" });
     });
 
     it("T5: whitespace-bearing field names (\\r, \\t, space) round-trip identically", () => {
-      const { oracle } = expectParity(
-        "whitespaceFields",
-        { "car\rriage": "cr", "ta\tb": "tb", "with space": "sp" },
-        undefined,
-        "T5",
-      );
+      const { oracle } = expectParity({
+        name: "whitespaceFields",
+        item: { "car\rriage": "cr", "ta\tb": "tb", "with space": "sp" },
+        label: "T5",
+      });
       expect(oracle).to.deep.equal({ cr: "cr", tab: "tb", sp: "sp" });
     });
 
     it("EC-15: attribute-name/field collision (legal declaration order) remaps by FIELD", () => {
-      expectParity(
-        "collisionLegal",
-        { x: "vx", x2: "vx2" },
-        undefined,
-        "EC-15",
-      );
-      const { oracle } = expectParity(
-        "collisionLegal",
-        { x: "vx", x2: "vx2" },
-        undefined,
-        "EC-15b",
-      );
+      expectParity({
+        name: "collisionLegal",
+        item: { x: "vx", x2: "vx2" },
+        label: "EC-15",
+      });
+      const { oracle } = expectParity({
+        name: "collisionLegal",
+        item: { x: "vx", x2: "vx2" },
+        label: "EC-15b",
+      });
       expect(
         oracle,
         "pinned: field x → attr a, field x2 → attr x",
       ).to.deep.equal({ a: "vx", x: "vx2" });
     });
 
-    it("EC-16: scalar key-present-undefined is dropped (present-undefined == absent)", () => {
-      const { actual } = expectParity(
-        "containerTorture",
-        { s: undefined, n: 1 },
-        undefined,
-        "EC-16",
-      );
-      expect(hasOwn(actual, "s")).to.equal(false);
-      expect(actual).to.deep.equal({ n: 1 });
+    it("EC-16: scalar key-present-undefined keeps its key with an undefined value", () => {
+      const { oracle, actual } = expectParity({
+        name: "containerTorture",
+        item: { s: undefined, n: 1 },
+        label: "EC-16",
+      });
+      expect(hasOwn({ o: oracle, k: "s" })).to.equal(true);
+      expect(hasOwn({ o: actual, k: "s" })).to.equal(true);
+      expect(actual).to.deep.equal({ s: undefined, n: 1 });
     });
 
     it("EC-17: falsy values (0, '', false, null, NaN, -0) pass through untouched", () => {
-      const { actual } = expectParity(
-        "orderRemapTorture",
-        { num: NaN, bool: false, s: "", anyv: null },
-        undefined,
-        "EC-17a",
-      );
+      const { actual } = expectParity({
+        name: "orderRemapTorture",
+        item: { num: NaN, bool: false, s: "", anyv: null },
+        label: "EC-17a",
+      });
       expect(Number.isNaN(actual.num)).to.equal(true);
-      const r2 = expectParity(
-        "containerTorture",
-        { n: -0, s: "" },
-        undefined,
-        "EC-17b",
-      );
+      const r2 = expectParity({
+        name: "containerTorture",
+        item: { n: -0, s: "" },
+        label: "EC-17b",
+      });
       expect(Object.is(r2.actual.n, -0), "-0 must survive").to.equal(true);
       expect(r2.actual.s).to.equal("");
     });
 
     it("EC-25: no cast/validate on read — out-of-enum and mistyped scalars pass through", () => {
-      const { actual } = expectParity(
-        "orderRemapTorture",
-        { en: "ZZZ", s: 123, num: "not-a-number", bool: "yes" },
-        undefined,
-        "EC-25",
-      );
+      const { actual } = expectParity({
+        name: "orderRemapTorture",
+        item: { en: "ZZZ", s: 123, num: "not-a-number", bool: "yes" },
+        label: "EC-25",
+      });
       expect(actual.en).to.equal("ZZZ");
       expect(actual.s).to.equal(123);
       expect(actual.num).to.equal("not-a-number");
@@ -682,11 +745,15 @@ describe("JIT compiled item formatter", () => {
 
     it("EC-26: any/custom attributes are pure passthrough incl. object identity", () => {
       const p = pair("orderRemapTorture");
-      const compiled = getCompiled(p.jit, "EC-26");
+      const compiled = getCompiled({ entity: p.jit, label: "EC-26" });
       const anyObj = { deep: new Set([1]), d: new Date(0) };
       const out = compiled.fromDocument({ anyv: anyObj }, null);
       expect(out.anyv, "same reference, no clone").to.equal(anyObj);
-      const oracle = interpret(p.plain, { anyv: anyObj }, {});
+      const oracle = interpret({
+        entity: p.plain,
+        item: { anyv: anyObj },
+        config: {},
+      });
       expect(oracle.anyv).to.equal(anyObj);
     });
 
@@ -705,30 +772,32 @@ describe("JIT compiled item formatter", () => {
         [{ sk: "PRE#abc" }, { code: "PRE#abc" }],
       ];
       for (const [item, pinned] of cases) {
-        const { oracle, actual } = expectParity(
-          "templateTorture",
+        const { oracle, actual } = expectParity({
+          name: "templateTorture",
           item,
-          undefined,
-          `EC-28 ${show(item)}`,
-        );
+          label: `EC-28 ${show(item)}`,
+        });
         expect(
           oracle,
           `oracle drift for ${show(
             item,
           )} — interpreted behavior changed, re-pin`,
         ).to.deep.equal(pinned);
-        expectSame(actual, pinned, `EC-28 pinned ${show(item)}`);
+        expectSame({
+          actual,
+          expected: pinned,
+          label: `EC-28 pinned ${show(item)}`,
+        });
       }
     });
 
     it("EC-29: hidden top-level scalar is absent (no own key) in both paths", () => {
-      const { actual } = expectParity(
-        "hiddenProjection",
-        { visible: "v", hidS: "secret" },
-        undefined,
-        "EC-29",
-      );
-      expect(hasOwn(actual, "hidS")).to.equal(false);
+      const { actual } = expectParity({
+        name: "hiddenProjection",
+        item: { visible: "v", hidS: "secret" },
+        label: "EC-29",
+      });
+      expect(hasOwn({ o: actual, k: "hidS" })).to.equal(false);
       expect(actual.visible).to.equal("v");
     });
   });
@@ -744,165 +813,170 @@ describe("JIT compiled item formatter", () => {
           ls: [{ q_f: "Q", junk: 1 }],
         },
       };
-      const { oracle, actual } = expectParity(
-        "containerTorture",
+      const { oracle, actual } = expectParity({
+        name: "containerTorture",
         item,
-        undefined,
-        "EC-30",
-      );
+        label: "EC-30",
+      });
       expect(oracle.m).to.deep.equal({
         alias: "",
         ls: [{ q: "Q" }],
         innerAny: 0,
       });
-      expect(hasOwn(actual.m, "hidStr")).to.equal(false);
-      expect(hasOwn(actual.m, "unknown_nested")).to.equal(false);
+      expect(hasOwn({ o: actual.m, k: "hidStr" })).to.equal(false);
+      expect(hasOwn({ o: actual.m, k: "unknown_nested" })).to.equal(false);
     });
 
-    it("EC-31: map key-present-undefined is dropped (present-undefined == absent)", () => {
-      const { actual } = expectParity(
-        "containerTorture",
-        { m: undefined, s: "x" },
-        undefined,
-        "EC-31",
-      );
-      expect(hasOwn(actual, "m")).to.equal(false);
-      expect(actual).to.deep.equal({ s: "x" });
+    it("EC-31: map key-present-undefined keeps its key with an undefined value", () => {
+      const { oracle, actual } = expectParity({
+        name: "containerTorture",
+        item: { m: undefined, s: "x" },
+        label: "EC-31",
+      });
+      expect(hasOwn({ o: oracle, k: "m" })).to.equal(true);
+      expect(hasOwn({ o: actual, k: "m" })).to.equal(true);
+      expect(actual).to.deep.equal({ m: undefined, s: "x" });
     });
 
     it("EC-33: map value of wrong type is silently mangled, not rejected (pinned fixtures)", () => {
-      let r = expectParity(
-        "containerTorture",
-        { m: "abc" },
-        undefined,
-        "EC-33 m:'abc'",
-      );
+      let r = expectParity({
+        name: "containerTorture",
+        item: { m: "abc" },
+        label: "EC-33 m:'abc'",
+      });
       expect(r.oracle).to.deep.equal({ m: {} });
-      r = expectParity(
-        "containerTorture",
-        { m: ["q", "r"] },
-        undefined,
-        "EC-33 m:[..]",
-      );
+      r = expectParity({
+        name: "containerTorture",
+        item: { m: ["q", "r"] },
+        label: "EC-33 m:[..]",
+      });
       expect(r.oracle).to.deep.equal({ m: {} });
 
-      r = expectParity(
-        "mapIndexFields",
-        { m: "qr" },
-        undefined,
-        "EC-33 midx m:'qr'",
-      );
+      r = expectParity({
+        name: "mapIndexFields",
+        item: { m: "qr" },
+        label: "EC-33 midx m:'qr'",
+      });
       expect(r.oracle).to.deep.equal({ m: { zero: "q", len: 2 } });
-      r = expectParity(
-        "mapIndexFields",
-        { m: ["q", "r"] },
-        undefined,
-        "EC-33 midx m:[..]",
-      );
+      r = expectParity({
+        name: "mapIndexFields",
+        item: { m: ["q", "r"] },
+        label: "EC-33 midx m:[..]",
+      });
       expect(r.oracle).to.deep.equal({ m: { zero: "q", len: 2 } });
-      r = expectParity("mapIndexFields", { m: 5 }, undefined, "EC-33 midx m:5");
+      r = expectParity({
+        name: "mapIndexFields",
+        item: { m: 5 },
+        label: "EC-33 midx m:5",
+      });
       expect(r.oracle).to.deep.equal({ m: {} });
-      r = expectParity(
-        "mapIndexFields",
-        { m: true },
-        undefined,
-        "EC-33 midx m:true",
-      );
+      r = expectParity({
+        name: "mapIndexFields",
+        item: { m: true },
+        label: "EC-33 midx m:true",
+      });
       expect(r.oracle).to.deep.equal({ m: {} });
     });
 
-    it("EC-35: list key-present-undefined is dropped (no longer coerced to [])", () => {
-      const { actual } = expectParity(
-        "containerTorture",
-        { l: undefined },
-        undefined,
-        "EC-35",
-      );
-      expect(hasOwn(actual, "l"), "omitted, not []").to.equal(false);
-      expect(actual).to.deep.equal({});
+    it("EC-35: list key-present-undefined is coerced to []", () => {
+      const { oracle, actual } = expectParity({
+        name: "containerTorture",
+        item: { l: undefined, lm: undefined },
+        label: "EC-35",
+      });
+      expect(oracle).to.deep.equal({ l: [], lm: [] });
+      expect(actual).to.deep.equal({ l: [], lm: [] });
     });
 
     it("EC-36: proper scalar array round-trips identically (null kept)", () => {
-      const { oracle, actual } = expectParity(
-        "containerTorture",
-        { l: ["x", "y", null] },
-        undefined,
-        "EC-36",
-      );
+      const { oracle, actual } = expectParity({
+        name: "containerTorture",
+        item: { l: ["x", "y", null] },
+        label: "EC-36",
+      });
       expect(oracle.l).to.deep.equal(["x", "y", null]);
       expect(actual.l).to.deep.equal(["x", "y", null]);
     });
 
-    it("EC-36b: container-list loop drops the undefined guard (documented divergence)", () => {
-      const p = pair("containerTorture");
-      const compiled = getCompiled(p.jit, "EC-36b");
-
+    it("EC-36b: undefined and missing elements of container lists are skipped in both paths", () => {
       const dense = { lm: [{ q: "a" }, { q: "b" }] };
-      expectSame(
-        compiled.fromDocument(dense, null),
-        interpret(p.plain, dense, undefined),
-        "EC-36b dense",
-      );
+      expectParity({
+        name: "containerTorture",
+        item: dense,
+        label: "EC-36b dense",
+      });
 
       const sparse = { lm: [{ q: "a" }, , undefined, { q: "b" }] }; // eslint-disable-line no-sparse-arrays
-      expect(interpret(p.plain, sparse, undefined).lm).to.deep.equal([
-        { q: "a" },
-        { q: "b" },
-      ]);
-      expect(() => compiled.fromDocument(sparse, null)).to.throw();
+      expect(
+        expectParity({
+          name: "containerTorture",
+          item: sparse,
+          label: "EC-36b sparse",
+        }).oracle.lm,
+      ).to.deep.equal([{ q: "a" }, { q: "b" }]);
 
       const lsetSparse = { lset: [new Set(["a"]), undefined] };
-      expect(interpret(p.plain, lsetSparse, undefined).lset).to.deep.equal([
-        ["a"],
-      ]);
-      expect(compiled.fromDocument(lsetSparse, null).lset).to.deep.equal([
-        ["a"],
-        undefined,
-      ]);
+      expect(
+        expectParity({
+          name: "containerTorture",
+          item: lsetSparse,
+          label: "EC-36b lset",
+        }).oracle.lset,
+      ).to.deep.equal([["a"]]);
     });
 
-    it("EC-37: scalar list fast path skips for..of coercion/compaction (documented divergence)", () => {
-      const p = pair("containerTorture");
-      const compiled = getCompiled(p.jit, "EC-37");
+    it("EC-37: scalar lists are rebuilt by iteration in both paths (coercion and compaction)", () => {
+      let r = expectParity({
+        name: "containerTorture",
+        item: { l: "abc" },
+        label: "EC-37 string",
+      });
+      expect(r.actual.l).to.deep.equal(["a", "b", "c"]);
 
-      let item = { l: "abc" };
-      expect(interpret(p.plain, item, undefined).l).to.deep.equal([
-        "a",
-        "b",
-        "c",
-      ]);
-      expect(compiled.fromDocument(item, null).l).to.equal("abc");
+      r = expectParity({
+        name: "containerTorture",
+        item: { l: new Set(["p", "q"]) },
+        label: "EC-37 set",
+      });
+      expect(r.actual.l).to.deep.equal(["p", "q"]);
 
-      item = { l: new Set(["p", "q"]) };
-      expect(interpret(p.plain, item, undefined).l).to.deep.equal(["p", "q"]);
-      expect(compiled.fromDocument(item, null).l).to.be.instanceOf(Set);
+      const sparse = ["x", , "y", undefined, null]; // eslint-disable-line no-sparse-arrays
+      r = expectParity({
+        name: "containerTorture",
+        item: { l: sparse },
+        label: "EC-37 sparse",
+      });
+      expect(r.actual.l).to.deep.equal(["x", "y", null]);
+      expect(r.actual.l).to.not.equal(sparse);
 
-      const sparse = ["x", , "y", undefined]; // eslint-disable-line no-sparse-arrays
-      item = { l: sparse };
-      expect(interpret(p.plain, item, undefined).l).to.deep.equal(["x", "y"]);
-      expect(compiled.fromDocument(item, null).l).to.equal(sparse);
+      for (const value of [null, 5, { a: 1 }]) {
+        const { cErr } = expectThrowParity({
+          name: "containerTorture",
+          item: { l: value },
+          label: `EC-37 l:${JSON.stringify(value)}`,
+        });
+        expect(cErr.message).to.equal("values is not iterable");
+      }
     });
 
     it("EC-38: deep composition — list<map> remap, set-in-list conversion", () => {
-      let r = expectParity(
-        "containerTorture",
-        { m: { ls: [{ q_f: "deep" }] } },
-        undefined,
-        "EC-38 nest",
-      );
+      let r = expectParity({
+        name: "containerTorture",
+        item: { m: { ls: [{ q_f: "deep" }] } },
+        label: "EC-38 nest",
+      });
       expect(r.oracle).to.deep.equal({ m: { ls: [{ q: "deep" }] } });
-      r = expectParity(
-        "containerTorture",
-        { lset: [new Set(["a", "b"])] },
-        undefined,
-        "EC-38 lset",
-      );
+      r = expectParity({
+        name: "containerTorture",
+        item: { lset: [new Set(["a", "b"])] },
+        label: "EC-38 lset",
+      });
       expect(r.oracle).to.deep.equal({ lset: [["a", "b"]] });
     });
 
     it("EC-34/EC-47: fresh output objects, deep-frozen input formats safely, input never mutated", () => {
       const p = pair("containerTorture");
-      const compiled = getCompiled(p.jit, "EC-34");
+      const compiled = getCompiled({ entity: p.jit, label: "EC-34" });
       const innerAny = Object.freeze({ z: 1 });
       const item = Object.freeze({
         s: "a",
@@ -914,77 +988,79 @@ describe("JIT compiled item formatter", () => {
         l: Object.freeze(["x"]),
       });
       const out = compiled.fromDocument(item, null);
-      const oracle = interpret(p.plain, item, {});
-      expectSame(out, oracle, "EC-34 parity");
+      const oracle = interpret({ entity: p.plain, item, config: {} });
+      expectSame({ actual: out, expected: oracle, label: "EC-34 parity" });
       expect(out).to.not.equal(item);
       expect(out.m, "map output must be a fresh object").to.not.equal(item.m);
-      expect(out.m.innerAny, "any children keep input references").to.equal(
-        innerAny,
-      );
+      expect(
+        read({ from: out, path: ["m", "innerAny"] }),
+        "any children keep input references",
+      ).to.equal(innerAny);
 
-      expect(out.l, "scalar list shared by reference").to.equal(item.l);
+      expect(out.l, "lists are always fresh arrays").to.not.equal(item.l);
+      expect(oracle.l).to.not.equal(item.l);
     });
   });
 
   describe("G. behavior parity — sets", () => {
     it("EC-39: fromDDBSet duck-typing through the full formatter (each input shape)", () => {
-      let r = expectParity(
-        "containerTorture",
-        { topSet: new Set(["a", "b"]) },
-        undefined,
-        "EC-39 native",
-      );
+      let r = expectParity({
+        name: "containerTorture",
+        item: { topSet: new Set(["a", "b"]) },
+        label: "EC-39 native",
+      });
       expect(r.oracle).to.deep.equal({ topSet: ["a", "b"] });
-      r = expectParity(
-        "containerTorture",
-        { topSet: new DynamoDBSet(["a", "b"], "string") },
-        undefined,
-        "EC-39 ddbset",
-      );
+      r = expectParity({
+        name: "containerTorture",
+        item: { topSet: new DynamoDBSet(["a", "b"], "string") },
+        label: "EC-39 ddbset",
+      });
       expect(r.oracle).to.deep.equal({ topSet: ["a", "b"] });
-      r = expectParity(
-        "containerTorture",
-        { topSet: { wrapperName: "Set", values: ["x", "y"] } },
-        undefined,
-        "EC-39 wrapper",
-      );
+      r = expectParity({
+        name: "containerTorture",
+        item: { topSet: { wrapperName: "Set", values: ["x", "y"] } },
+        label: "EC-39 wrapper",
+      });
       expect(r.oracle).to.deep.equal({ topSet: ["x", "y"] });
-      r = expectParity(
-        "containerTorture",
-        { topSet: "zz" },
-        undefined,
-        "EC-39 string",
-      );
+      r = expectParity({
+        name: "containerTorture",
+        item: { topSet: "zz" },
+        label: "EC-39 string",
+      });
       expect(r.oracle).to.deep.equal({ topSet: "zz" });
-      r = expectParity(
-        "containerTorture",
-        { topSet: 7 },
-        undefined,
-        "EC-39 number",
-      );
+      r = expectParity({
+        name: "containerTorture",
+        item: { topSet: 7 },
+        label: "EC-39 number",
+      });
       expect(r.oracle).to.deep.equal({ topSet: 7 });
     });
 
     it("EC-39: arrays and plain objects pass through a set attribute by REFERENCE", () => {
       const p = pair("containerTorture");
-      const compiled = getCompiled(p.jit, "EC-39-identity");
+      const compiled = getCompiled({ entity: p.jit, label: "EC-39-identity" });
       const arr = ["k"];
       expect(compiled.fromDocument({ topSet: arr }, null).topSet).to.equal(arr);
-      expect(interpret(p.plain, { topSet: arr }, {}).topSet).to.equal(arr);
+      expect(
+        interpret({ entity: p.plain, item: { topSet: arr }, config: {} })
+          .topSet,
+      ).to.equal(arr);
       const obj = { foo: 1 };
       expect(compiled.fromDocument({ topSet: obj }, null).topSet).to.equal(obj);
-      expect(interpret(p.plain, { topSet: obj }, {}).topSet).to.equal(obj);
+      expect(
+        interpret({ entity: p.plain, item: { topSet: obj }, config: {} })
+          .topSet,
+      ).to.equal(obj);
     });
 
-    it("EC-42: set key-present-undefined is dropped (present-undefined == absent)", () => {
-      const { actual } = expectParity(
-        "containerTorture",
-        { topSet: undefined, s: "x" },
-        undefined,
-        "EC-42",
-      );
-      expect(hasOwn(actual, "topSet")).to.equal(false);
-      expect(actual).to.deep.equal({ s: "x" });
+    it("EC-42: set key-present-undefined keeps its key with an undefined value", () => {
+      const { oracle, actual } = expectParity({
+        name: "containerTorture",
+        item: { topSet: undefined, s: "x" },
+        label: "EC-42",
+      });
+      expect(hasOwn({ o: oracle, k: "topSet" })).to.equal(true);
+      expect(actual).to.deep.equal({ topSet: undefined, s: "x" });
     });
 
     it("EC-43: hidden sets are pruned everywhere (nested + top-level) since #580", () => {
@@ -998,34 +1074,36 @@ describe("JIT compiled item formatter", () => {
         hidTopSet: new Set(["x"]),
         topSet: new Set(["y"]),
       };
-      const { oracle, actual } = expectParity(
-        "containerTorture",
+      const { oracle, actual } = expectParity({
+        name: "containerTorture",
         item,
-        undefined,
-        "EC-43",
-      );
+        label: "EC-43",
+      });
 
       expect(oracle.m).to.deep.equal({ alias: "A", st: [1, 2] });
-      expect(hasOwn(oracle, "hidTopSet")).to.equal(false);
-      expect(hasOwn(actual.m, "hidSet"), "nested pruned").to.equal(false);
-      expect(hasOwn(actual, "hidTopSet"), "top-level pruned").to.equal(false);
-
-      const r2 = expectParity(
-        "hiddenProjection",
-        { m: { x: "x", hs: new Set(["a"]) } },
-        undefined,
-        "EC-43b",
+      expect(hasOwn({ o: oracle, k: "hidTopSet" })).to.equal(false);
+      expect(hasOwn({ o: actual.m, k: "hidSet" }), "nested pruned").to.equal(
+        false,
       );
+      expect(
+        hasOwn({ o: actual, k: "hidTopSet" }),
+        "top-level pruned",
+      ).to.equal(false);
+
+      const r2 = expectParity({
+        name: "hiddenProjection",
+        item: { m: { x: "x", hs: new Set(["a"]) } },
+        label: "EC-43b",
+      });
       expect(r2.oracle.m).to.deep.equal({ x: "x" });
     });
 
     it("EC-49: BigInt values pass through set and any attributes", () => {
-      const { actual } = expectParity(
-        "containerTorture",
-        { topSet: 10n, anyv: 10n },
-        undefined,
-        "EC-49",
-      );
+      const { actual } = expectParity({
+        name: "containerTorture",
+        item: { topSet: 10n, anyv: 10n },
+        label: "EC-49",
+      });
       expect(actual.topSet).to.equal(10n);
       expect(actual.anyv).to.equal(10n);
     });
@@ -1041,46 +1119,55 @@ describe("JIT compiled item formatter", () => {
         hidM: { x: "x" },
         hidSet: new Set(["s"]),
       };
-      const { oracle, actual } = expectParity(
-        "hiddenProjection",
+      const { oracle, actual } = expectParity({
+        name: "hiddenProjection",
         item,
-        undefined,
-        "EC-45",
-      );
+        label: "EC-45",
+      });
       expect(Object.keys(oracle).sort()).to.deep.equal(["0", "visible"]);
       expect(Object.keys(actual).sort()).to.deep.equal(["0", "visible"]);
     });
 
     it("EC-45: hidden beats an explicit attributes filter naming the hidden attribute", () => {
-      const { actual } = expectParity(
-        "hiddenProjection",
-        { visible: "v", hidS: "s" },
-        { attributes: ["hidS"] },
-        "EC-45-filter",
-      );
+      const { actual } = expectParity({
+        name: "hiddenProjection",
+        item: { visible: "v", hidS: "s" },
+        config: { attributes: ["hidS"] },
+        label: "EC-45-filter",
+      });
       expect(actual).to.deep.equal({});
     });
 
     it("returnAttributes Set prunes identifiers, key composites and unrequested attributes", () => {
       const p = pair("collectionMemberE1");
-      const compiled = getCompiled(p.jit, "returnAttributes");
+      const compiled = getCompiled({
+        entity: p.jit,
+        label: "returnAttributes",
+      });
       const full = p.plain
         .put({ prop1: "p1", prop2: "a", prop3: "x1" })
-        .params().Item;
+        .params<PutParams>().Item;
 
       const out = compiled.fromDocument(full, new Set(["prop3"]));
       expect(out).to.deep.equal({ prop3: "x1" });
-      const oracle = interpret(p.plain, full, { attributes: ["prop3"] });
-      expectSame(out, oracle, "returnAttributes parity");
+      const oracle = interpret({
+        entity: p.plain,
+        item: full,
+        config: { attributes: ["prop3"] },
+      });
+      expectSame({
+        actual: out,
+        expected: oracle,
+        label: "returnAttributes parity",
+      });
     });
 
     it("EC-46: integer-like attribute name '0' sorts first in both paths (JS own-key order)", () => {
-      const { oracle, actual } = expectParity(
-        "hiddenProjection",
-        { visible: "v", zero_f: "z" },
-        undefined,
-        "EC-46",
-      );
+      const { oracle, actual } = expectParity({
+        name: "hiddenProjection",
+        item: { visible: "v", zero_f: "z" },
+        label: "EC-46",
+      });
       expect(Object.keys(oracle)[0]).to.equal("0");
       expect(Object.keys(actual)[0]).to.equal("0");
     });
@@ -1090,7 +1177,7 @@ describe("JIT compiled item formatter", () => {
     function countingItem() {
       let topReads = 0;
       let nestedReads = 0;
-      const item = {};
+      const item: Item = {};
       Object.defineProperty(item, "s", {
         enumerable: true,
         get() {
@@ -1113,17 +1200,21 @@ describe("JIT compiled item formatter", () => {
     it("interpreted invariant (passes today by design): 1 top-level read, 2 nested reads", () => {
       const p = pair("readCounts");
       const { item, reads } = countingItem();
-      const out = interpret(p.plain, item, {});
+      const out = interpret({ entity: p.plain, item, config: {} });
       expect(out).to.deep.equal({ s: "sv", m: { x: "xv" } });
       expect(reads()).to.deep.equal({ topReads: 1, nestedReads: 2 });
     });
 
     it("compiled: exactly 1 top-level read; nested reads 1..2 (deviation from 2 must be deliberate — EC-48)", () => {
       const p = pair("readCounts");
-      const compiled = getCompiled(p.jit, "EC-48");
+      const compiled = getCompiled({ entity: p.jit, label: "EC-48" });
       const { item, reads } = countingItem();
       const out = compiled.fromDocument(item, null);
-      expectSame(out, { s: "sv", m: { x: "xv" } }, "EC-48 output");
+      expectSame({
+        actual: out,
+        expected: { s: "sv", m: { x: "xv" } },
+        label: "EC-48 output",
+      });
       const r = reads();
       expect(r.topReads, "top-level read exactly once").to.equal(1);
       expect(
@@ -1135,56 +1226,71 @@ describe("JIT compiled item formatter", () => {
 
   describe("J. error parity — raw TypeErrors and the formatResponse wrap (EC-32/33/36/37/40/41/56)", () => {
     it("EC-32: map value null throws with the identical TypeError message", () => {
-      expectThrowParity("containerTorture", { m: null }, "EC-32");
+      expectThrowParity({
+        name: "containerTorture",
+        item: { m: null },
+        label: "EC-32",
+      });
     });
 
     it("EC-37: non-iterable list values — list<map> throws identically (still loops)", () => {
-      expectThrowParity("containerTorture", { lm: 5 }, "EC-37 lm:5");
-      expectThrowParity("containerTorture", { lm: {} }, "EC-37 lm:{}");
+      expectThrowParity({
+        name: "containerTorture",
+        item: { lm: 5 },
+        label: "EC-37 lm:5",
+      });
+      expectThrowParity({
+        name: "containerTorture",
+        item: { lm: {} },
+        label: "EC-37 lm:{}",
+      });
     });
 
     it("EC-36: null element in a list of maps throws identically", () => {
-      expectThrowParity("containerTorture", { lm: [null] }, "EC-36 lm:[null]");
+      expectThrowParity({
+        name: "containerTorture",
+        item: { lm: [null] },
+        label: "EC-36 lm:[null]",
+      });
     });
 
     it("EC-41: null-prototype object in a set attribute throws; in a map attribute it succeeds", () => {
-      expectThrowParity(
-        "containerTorture",
-        { topSet: Object.create(null) },
-        "EC-41 set",
-      );
+      expectThrowParity({
+        name: "containerTorture",
+        item: { topSet: Object.create(null) },
+        label: "EC-41 set",
+      });
       const mapVal = Object.create(null);
       mapVal.a_f = "A";
-      expectParity(
-        "containerTorture",
-        { m: mapVal },
-        undefined,
-        "EC-41 map ok",
-      );
+      expectParity({
+        name: "containerTorture",
+        item: { m: mapVal },
+        label: "EC-41 map ok",
+      });
     });
 
     it("EC-40: {wrapperName:'Set'} without iterable values throws identically", () => {
-      expectThrowParity(
-        "containerTorture",
-        { topSet: { wrapperName: "Set" } },
-        "EC-40",
-      );
+      expectThrowParity({
+        name: "containerTorture",
+        item: { topSet: { wrapperName: "Set" } },
+        label: "EC-40",
+      });
     });
 
     it("T3: native Set duck-typed as {wrapperName:'Set'} throws identically (wrapperName checked first)", () => {
       const hybrid = () =>
         Object.assign(new Set(["a", "b"]), { wrapperName: "Set" });
-      const { iErr } = expectThrowParity(
-        "containerTorture",
-        { topSet: hybrid() },
-        "T3",
-      );
+      const { iErr } = expectThrowParity({
+        name: "containerTorture",
+        item: { topSet: hybrid() },
+        label: "T3",
+      });
       expect(iErr.message).to.equal("value.values is not iterable");
     });
 
     it("EC-56: through entity.parse both paths wrap as ElectroError 4001 with identical message and cause", () => {
       const p = pair("containerTorture");
-      getCompiled(p.jit, "EC-56");
+      getCompiled({ entity: p.jit, label: "EC-56" });
       const plainErr = captureError(() =>
         p.plain.parse({ Attributes: { m: null } }),
       );
@@ -1193,6 +1299,9 @@ describe("JIT compiled item formatter", () => {
       );
       expect(plainErr, "oracle must throw").to.not.equal(null);
       expect(jitErr, "compiled must throw").to.not.equal(null);
+      if (plainErr === null || jitErr === null) {
+        throw new Error("both paths must throw");
+      }
       expect(jitErr.code).to.equal(4001);
       expect(plainErr.code).to.equal(4001);
       expect(jitErr.message).to.equal(plainErr.message);
@@ -1204,160 +1313,174 @@ describe("JIT compiled item formatter", () => {
   });
 
   describe("K. getter-less watchers format as ordinary attributes (#578 method-aware watch)", () => {
-    function ownKeys(out) {
-      const res = {};
+    function ownKeys(out: Item): Item {
+      const res: Item = {};
       for (const k of Object.keys(out)) res[k] = out[k];
       return res;
     }
 
     it("getterlessWatchers model is ELIGIBLE and compiles", () => {
-      getCompiled(pair("getterlessWatchers").jit, "watch-eligible");
+      getCompiled({
+        entity: pair("getterlessWatchers").jit,
+        label: "watch-eligible",
+      });
     });
 
     it("watched present but watchers absent → no watcher keys conjured (W1)", () => {
-      const { oracle, actual } = expectParity(
-        "getterlessWatchers",
-        { a: "av" },
-        undefined,
-        "W1",
-      );
+      const { oracle, actual } = expectParity({
+        name: "getterlessWatchers",
+        item: { a: "av" },
+        label: "W1",
+      });
       expect(ownKeys(oracle)).to.deep.equal({ a: "av" });
-      expect(hasOwn(actual, "wS"), "no phantom watcher key").to.equal(false);
-      expect(hasOwn(actual, "wStar"), "no phantom watch:'*'").to.equal(false);
+      expect(hasOwn({ o: actual, k: "wS" }), "no phantom watcher key").to.equal(
+        false,
+      );
+      expect(
+        hasOwn({ o: actual, k: "wStar" }),
+        "no phantom watch:'*'",
+      ).to.equal(false);
     });
 
     it("empty item → empty result (no watch:'*' artifacts) (W2)", () => {
-      const { oracle } = expectParity(
-        "getterlessWatchers",
-        {},
-        undefined,
-        "W2",
-      );
+      const { oracle } = expectParity({
+        name: "getterlessWatchers",
+        item: {},
+        label: "W2",
+      });
       expect(ownKeys(oracle)).to.deep.equal({});
     });
 
     it("watcher present in item keeps its stored value (W3)", () => {
-      const { oracle } = expectParity(
-        "getterlessWatchers",
-        { a: "av", wS: "stored" },
-        undefined,
-        "W3",
-      );
+      const { oracle } = expectParity({
+        name: "getterlessWatchers",
+        item: { a: "av", wS: "stored" },
+        label: "W3",
+      });
       expect(oracle.wS).to.equal("stored");
     });
 
     it("watcher present while watched absent is formatted normally (W4)", () => {
-      const { oracle } = expectParity(
-        "getterlessWatchers",
-        { wS: "only" },
-        undefined,
-        "W4",
-      );
+      const { oracle } = expectParity({
+        name: "getterlessWatchers",
+        item: { wS: "only" },
+        label: "W4",
+      });
       expect(ownKeys(oracle)).to.deep.equal({ wS: "only" });
     });
 
     it("watched present-with-undefined does not conjure watchers (W5)", () => {
-      const { oracle, actual } = expectParity(
-        "getterlessWatchers",
-        { a: undefined },
-        undefined,
-        "W5",
+      const { oracle, actual } = expectParity({
+        name: "getterlessWatchers",
+        item: { a: undefined },
+        label: "W5",
+      });
+      expect(hasOwn({ o: oracle, k: "a" }), "undefined 'a' kept").to.equal(
+        true,
       );
-      expect(hasOwn(oracle, "a"), "undefined 'a' dropped").to.equal(false);
-      expect(hasOwn(oracle, "wS"), "no watcher conjured").to.equal(false);
-      expect(hasOwn(actual, "wS")).to.equal(false);
+      expect(hasOwn({ o: actual, k: "a" })).to.equal(true);
+      expect(hasOwn({ o: oracle, k: "wS" }), "no watcher conjured").to.equal(
+        false,
+      );
+      expect(hasOwn({ o: actual, k: "wS" })).to.equal(false);
     });
 
     it("multi-watch attribute is not conjured when a watched attr is present (W6)", () => {
-      const { oracle } = expectParity(
-        "getterlessWatchers",
-        { b: "bv" },
-        undefined,
-        "W6",
-      );
+      const { oracle } = expectParity({
+        name: "getterlessWatchers",
+        item: { b: "bv" },
+        label: "W6",
+      });
       expect(ownKeys(oracle)).to.deep.equal({ b: "bv" });
     });
 
     it("unrelated attribute surfaces alone, no watch:'*' artifact (W7)", () => {
-      const { oracle } = expectParity(
-        "getterlessWatchers",
-        { id: "1" },
-        undefined,
-        "W7",
-      );
+      const { oracle } = expectParity({
+        name: "getterlessWatchers",
+        item: { id: "1" },
+        label: "W7",
+      });
       expect(Object.keys(oracle).sort()).to.deep.equal(["id"]);
     });
 
     it("stored list/set watchers format through their type machinery (W8)", () => {
-      const { oracle, actual } = expectParity(
-        "getterlessWatchers",
-        { a: "av", wL: ["x"], wSet: new Set(["s"]) },
-        undefined,
-        "W8",
-      );
+      const { oracle, actual } = expectParity({
+        name: "getterlessWatchers",
+        item: { a: "av", wL: ["x"], wSet: new Set(["s"]) },
+        label: "W8",
+      });
       expect(oracle.wL).to.deep.equal(["x"]);
       expect(oracle.wSet).to.deep.equal(["s"]);
       expect(actual.wSet).to.deep.equal(["s"]);
     });
 
     it("hidden watched attribute is pruned and its getter-less watcher is not conjured (W9)", () => {
-      const { oracle, actual } = expectParity(
-        "hiddenWatched",
-        { h: "hv" },
-        undefined,
-        "W9",
-      );
+      const { oracle, actual } = expectParity({
+        name: "hiddenWatched",
+        item: { h: "hv" },
+        label: "W9",
+      });
       expect(ownKeys(oracle)).to.deep.equal({});
-      expect(hasOwn(actual, "h"), "hidden pruned").to.equal(false);
-      expect(hasOwn(actual, "wOfH"), "watcher not conjured").to.equal(false);
+      expect(hasOwn({ o: actual, k: "h" }), "hidden pruned").to.equal(false);
+      expect(hasOwn({ o: actual, k: "wOfH" }), "watcher not conjured").to.equal(
+        false,
+      );
     });
 
     it("EC-24: nested watch without get is inert AND eligible", () => {
-      getCompiled(pair("nestedWatchNoGet").jit, "EC-24");
-      const { oracle } = expectParity(
-        "nestedWatchNoGet",
-        { m: { a: "A" } },
-        undefined,
-        "EC-24",
-      );
+      getCompiled({ entity: pair("nestedWatchNoGet").jit, label: "EC-24" });
+      const { oracle } = expectParity({
+        name: "nestedWatchNoGet",
+        item: { m: { a: "A" } },
+        label: "EC-24",
+      });
       expect(oracle).to.deep.equal({ m: { a: "A" } });
     });
 
     it("fix #2: a watcher watching a watch:'*' attribute is NEVER triggered by its presence (phantom key)", () => {
-      getCompiled(pair("watcherOfWatchAll").jit, "fix2");
+      getCompiled({ entity: pair("watcherOfWatchAll").jit, label: "fix2" });
 
-      let r = expectParity(
-        "watcherOfWatchAll",
-        { star: "S" },
-        undefined,
-        "fix2 star-only",
+      let r = expectParity({
+        name: "watcherOfWatchAll",
+        item: { star: "S" },
+        label: "fix2 star-only",
+      });
+      expect(hasOwn({ o: r.oracle, k: "w" }), "oracle: no phantom w").to.equal(
+        false,
       );
-      expect(hasOwn(r.oracle, "w"), "oracle: no phantom w").to.equal(false);
-      expect(hasOwn(r.actual, "w"), "compiled: no phantom w").to.equal(false);
-      expect(hasOwn(r.actual, "star")).to.equal(true);
-      r = expectParity(
-        "watcherOfWatchAll",
-        { star: "S", w: "W" },
-        undefined,
-        "fix2 both",
-      );
+      expect(
+        hasOwn({ o: r.actual, k: "w" }),
+        "compiled: no phantom w",
+      ).to.equal(false);
+      expect(hasOwn({ o: r.actual, k: "star" })).to.equal(true);
+      r = expectParity({
+        name: "watcherOfWatchAll",
+        item: { star: "S", w: "W" },
+        label: "fix2 both",
+      });
       expect(r.actual.w).to.equal("W");
-      r = expectParity("watcherOfWatchAll", {}, undefined, "fix2 empty");
+      r = expectParity({
+        name: "watcherOfWatchAll",
+        item: {},
+        label: "fix2 empty",
+      });
       expect(ownKeys(r.oracle)).to.deep.equal({});
-      r = expectParity(
-        "watcherOfWatchAll",
-        { w: "W" },
-        undefined,
-        "fix2 w-only",
-      );
+      r = expectParity({
+        name: "watcherOfWatchAll",
+        item: { w: "W" },
+        label: "fix2 w-only",
+      });
       expect(ownKeys(r.oracle)).to.deep.equal({ w: "W" });
     });
 
     it("ineligible gettered entities still construct and format via interpreted fallback", () => {
       const p = pair("getterWatcherTorture");
-      expectNotCompiled(p.jit, "gettered-fallback");
+      expectNotCompiled({ entity: p.jit, label: "gettered-fallback" });
       const out = p.jit.parse({ Attributes: { a: "raw" } });
-      expect(out.data.a, "interpreted getter runs").to.equal("raw+A");
+      expect(
+        read({ from: out.data, path: ["a"] }),
+        "interpreted getter runs",
+      ).to.equal("raw+A");
     });
   });
 
@@ -1397,38 +1520,62 @@ describe("JIT compiled item formatter", () => {
     ];
     const junkPool = [null, true, false, 0, "", "zz", 42];
 
-    function genScalar(rng, kind) {
-      if (rng() < 0.12) return pick(rng, junkPool);
+    // one stored field of a generated item, and what to put in it
+    type FieldSpec = {
+      field: string;
+      kind: string;
+      itemKind?: string;
+      children?: FieldSpec[];
+    };
+
+    type GenScalarOptions = {
+      rng: Random;
+      kind: string;
+    };
+
+    function genScalar(options: GenScalarOptions): unknown {
+      const { rng, kind } = options;
+      if (rng() < 0.12) return pick({ rng, arr: junkPool });
       switch (kind) {
         case "string":
         case "enum":
-          return pick(rng, stringPool);
+          return pick({ rng, arr: stringPool });
         case "number":
-          return pick(rng, numberPool);
+          return pick({ rng, arr: numberPool });
         case "boolean":
           return rng() < 0.5;
         default:
-          return pick(rng, junkPool);
+          return pick({ rng, arr: junkPool });
       }
     }
 
-    function genList(rng, hostile, spec) {
+    type GenListOptions = {
+      rng: Random;
+      hostile: boolean;
+      spec?: FieldSpec;
+    };
+
+    function genList(options: GenListOptions): unknown {
+      const { rng, hostile, spec } = options;
       const scalar = !(spec && spec.itemKind);
       const roll = rng();
       if (!scalar) {
-        if (hostile && roll < 0.04) return pick(rng, [5, null, {}]);
-        if (roll < 0.12) return pick(rng, stringPool);
+        if (hostile && roll < 0.04) return pick({ rng, arr: [5, null, {}] });
+        if (roll < 0.12) return pick({ rng, arr: stringPool });
         if (roll < 0.2)
-          return new Set([pick(rng, stringPool), pick(rng, stringPool)]);
+          return new Set([
+            pick({ rng, arr: stringPool }),
+            pick({ rng, arr: stringPool }),
+          ]);
       }
       if (roll < 0.24) return [];
       const len = Math.floor(rng() * 4);
-      const arr = [];
-      const element = () => {
+      const arr: unknown[] = [];
+      const element = (): unknown => {
         if (spec && spec.itemKind === "map")
-          return genMapValue(rng, spec.children || [], hostile);
-        if (spec && spec.itemKind === "set") return genSet(rng, hostile);
-        return pick(rng, stringPool);
+          return genMapValue({ rng, fields: spec.children || [], hostile });
+        if (spec && spec.itemKind === "set") return genSet({ rng, hostile });
+        return pick({ rng, arr: stringPool });
       };
       for (let i = 0; i < len; i++) {
         if (rng() < 0.2) arr.push(null);
@@ -1437,72 +1584,102 @@ describe("JIT compiled item formatter", () => {
       return arr;
     }
 
-    function genSet(rng, hostile) {
+    type GenSetOptions = {
+      rng: Random;
+      hostile: boolean;
+    };
+
+    function genSet(options: GenSetOptions): unknown {
+      const { rng, hostile } = options;
       const roll = rng();
       if (hostile && roll < 0.03) return { wrapperName: "Set" };
       if (hostile && roll < 0.05)
-        return Object.assign(new Set([pick(rng, stringPool)]), {
+        return Object.assign(new Set([pick({ rng, arr: stringPool })]), {
           wrapperName: "Set",
         });
       if (roll < 0.1) return new Set();
-      if (roll < 0.2) return new Set([pick(rng, stringPool)]);
+      if (roll < 0.2) return new Set([pick({ rng, arr: stringPool })]);
       if (roll < 0.35)
         return {
           wrapperName: "Set",
-          values: [pick(rng, stringPool), pick(rng, stringPool)],
+          values: [
+            pick({ rng, arr: stringPool }),
+            pick({ rng, arr: stringPool }),
+          ],
         };
       if (roll < 0.45)
-        return new DynamoDBSet([pick(rng, stringPool) || "x"], "string");
+        return new DynamoDBSet(
+          [pick({ rng, arr: stringPool }) || "x"],
+          "string",
+        );
       if (roll < 0.5) return new DynamoDBSet([], "string");
-      if (roll < 0.6) return [pick(rng, stringPool)];
+      if (roll < 0.6) return [pick({ rng, arr: stringPool })];
       if (roll < 0.65) return [];
       if (roll < 0.75) return { foo: 1 };
-      return pick(rng, ["zz", 7, null]);
+      return pick({ rng, arr: ["zz", 7, null] });
     }
 
-    function genAny(rng) {
-      return pick(rng, [
-        { a: 1 },
-        [1, 2],
-        new Set([1]),
-        "s",
-        7,
-        null,
-        10n,
-        { nested: { deep: [true] } },
-      ]);
+    function genAny(rng: Random): unknown {
+      return pick<unknown>({
+        rng,
+        arr: [
+          { a: 1 },
+          [1, 2],
+          new Set([1]),
+          "s",
+          7,
+          null,
+          10n,
+          { nested: { deep: [true] } },
+        ],
+      });
     }
 
-    function genMapValue(rng, fields, hostile) {
+    type GenMapValueOptions = {
+      rng: Random;
+      fields: FieldSpec[];
+      hostile: boolean;
+    };
+
+    function genMapValue(options: GenMapValueOptions): unknown {
+      const { rng, fields, hostile } = options;
       const roll = rng();
       if (hostile && roll < 0.03) return null;
-      if (roll < 0.15) return pick(rng, ["abc", ["q", "r"], 7, true]);
+      if (roll < 0.15) return pick({ rng, arr: ["abc", ["q", "r"], 7, true] });
       if (roll < 0.19) return {};
-      const obj = {};
+      const obj: Item = {};
       for (const f of fields) {
-        if (rng() < 0.6) obj[f.field] = genFieldValue(rng, f, hostile);
+        if (rng() < 0.6)
+          obj[f.field] = genFieldValue({ rng, spec: f, hostile });
       }
       if (rng() < 0.3) obj.unknown_nested = "u";
       return obj;
     }
 
-    function genFieldValue(rng, spec, hostile) {
+    type GenFieldValueOptions = {
+      rng: Random;
+      spec: FieldSpec;
+      hostile: boolean;
+    };
+
+    function genFieldValue(options: GenFieldValueOptions): unknown {
+      const { rng, spec, hostile } = options;
       if (rng() < 0.08) return undefined;
       switch (spec.kind) {
         case "list":
-          return genList(rng, hostile, spec);
+          return genList({ rng, hostile, spec });
         case "set":
-          return genSet(rng, hostile);
+          return genSet({ rng, hostile });
         case "map":
-          return genMapValue(rng, spec.children, hostile);
+          return genMapValue({ rng, fields: spec.children || [], hostile });
         case "any":
           return genAny(rng);
         default:
-          return genScalar(rng, spec.kind);
+          return genScalar({ rng, kind: spec.kind });
       }
     }
 
-    const fieldSpecs = {
+    const fieldSpecs: Record<string, FieldSpec[]> = {
       orderRemapTorture: [
         { field: "storeLocationId", kind: "string" },
         { field: "zero_f", kind: "string" },
@@ -1589,7 +1766,14 @@ describe("JIT compiled item formatter", () => {
       ],
     };
 
-    function genItem(rng, specs, hostile) {
+    type GenItemOptions = {
+      rng: Random;
+      specs: FieldSpec[];
+      hostile: boolean;
+    };
+
+    function genItem(options: GenItemOptions): Item {
+      const { rng, specs, hostile } = options;
       if (rng() < 0.03) return {};
       const chosen = specs.filter(() => rng() < 0.65);
 
@@ -1597,23 +1781,30 @@ describe("JIT compiled item formatter", () => {
         const j = Math.floor(rng() * (i + 1));
         [chosen[i], chosen[j]] = [chosen[j], chosen[i]];
       }
-      const item = {};
+      const item: Item = {};
       for (const spec of chosen)
-        item[spec.field] = genFieldValue(rng, spec, hostile);
+        item[spec.field] = genFieldValue({ rng, spec, hostile });
       return item;
     }
 
     for (const modelName of Object.keys(fieldSpecs)) {
       it(`${modelName}: ${N} seeded items — compiled === interpreted (values, own-key sets, thrown messages)`, () => {
         const p = pair(modelName);
-        const compiled = getCompiled(p.jit, `fuzz:${modelName}`);
+        const compiled = getCompiled({
+          entity: p.jit,
+          label: `fuzz:${modelName}`,
+        });
         const rng = mulberry32(SEED ^ modelName.length);
         const failures = [];
         for (let i = 0; i < N && failures.length < 3; i++) {
-          const item = genItem(rng, fieldSpecs[modelName], true);
-          let iOut, cOut, iErr, cErr;
+          const item = genItem({
+            rng,
+            specs: fieldSpecs[modelName],
+            hostile: true,
+          });
+          let iOut: unknown, cOut: unknown, iErr: unknown, cErr: unknown;
           try {
-            iOut = interpret(p.plain, item, {});
+            iOut = interpret({ entity: p.plain, item, config: {} });
           } catch (err) {
             iErr = err;
           }
@@ -1625,9 +1816,9 @@ describe("JIT compiled item formatter", () => {
           if (!!iErr !== !!cErr) {
             failures.push(
               `#${i}: throw mismatch (interpreted ${
-                iErr ? `threw "${iErr.message}"` : "returned"
+                iErr ? `threw "${messageOf(iErr)}"` : "returned"
               }, compiled ${
-                cErr ? `threw "${cErr.message}"` : "returned"
+                cErr ? `threw "${messageOf(cErr)}"` : "returned"
               }) item=${show(item)}`,
             );
             continue;
@@ -1635,8 +1826,8 @@ describe("JIT compiled item formatter", () => {
           if (iErr) {
             continue;
           }
-          const diffs = [];
-          deepDiff(cOut, iOut, "$", diffs, 0);
+          const diffs: string[] = [];
+          deepDiff({ a: cOut, b: iOut, at: "$", out: diffs, depth: 0 });
           if (diffs.length > 0) {
             failures.push(`#${i}: ${diffs.join("; ")} item=${show(item)}`);
           }
@@ -1651,19 +1842,26 @@ describe("JIT compiled item formatter", () => {
         N / 2
       } seeded items with a random attributes filter — compiled === interpreted`, () => {
         const p = pair(modelName);
-        const compiled = getCompiled(p.jit, `fuzz-filter:${modelName}`);
+        const compiled = getCompiled({
+          entity: p.jit,
+          label: `fuzz-filter:${modelName}`,
+        });
         const attributeNames = Object.keys(
           registry[modelName].model.attributes,
         );
         const rng = mulberry32((SEED ^ 0x51f7e6) + modelName.length);
         const failures = [];
         for (let i = 0; i < N / 2 && failures.length < 3; i++) {
-          const item = genItem(rng, fieldSpecs[modelName], true);
+          const item = genItem({
+            rng,
+            specs: fieldSpecs[modelName],
+            hostile: true,
+          });
           const attributes = attributeNames.filter(() => rng() < 0.4);
           const config = { attributes };
-          let iOut, cOut, iErr, cErr;
+          let iOut: unknown, cOut: unknown, iErr: unknown, cErr: unknown;
           try {
-            iOut = interpret(p.plain, item, config);
+            iOut = interpret({ entity: p.plain, item, config });
           } catch (err) {
             iErr = err;
           }
@@ -1686,9 +1884,9 @@ describe("JIT compiled item formatter", () => {
             }
             failures.push(
               `#${i}: throw mismatch (interpreted ${
-                iErr ? `threw "${iErr.message}"` : "returned"
+                iErr ? `threw "${messageOf(iErr)}"` : "returned"
               }, compiled ${
-                cErr ? `threw "${cErr.message}"` : "returned"
+                cErr ? `threw "${messageOf(cErr)}"` : "returned"
               }) attrs=${show(attributes)} item=${show(item)}`,
             );
             continue;
@@ -1696,8 +1894,8 @@ describe("JIT compiled item formatter", () => {
           if (iErr) {
             continue;
           }
-          const diffs = [];
-          deepDiff(cOut, iOut, "$", diffs, 0);
+          const diffs: string[] = [];
+          deepDiff({ a: cOut, b: iOut, at: "$", out: diffs, depth: 0 });
           if (diffs.length > 0) {
             failures.push(
               `#${i}: ${diffs.join("; ")} attrs=${show(attributes)} item=${show(
@@ -1726,16 +1924,16 @@ describe("JIT compiled item formatter", () => {
       ["getterless-watchers", "getterlessWatchers"],
     ];
 
-    function headerLine(name) {
-      return `# compiled.source snapshot: ${name} — regenerate with UPDATE_SNAPSHOTS=1 npx mocha test/offline.compile.spec.js, review the diff, commit`;
+    function headerLine(name: string): string {
+      return `# compiled.source snapshot: ${name} — regenerate with UPDATE_SNAPSHOTS=1 npx mocha test/offline.compile.spec.ts, review the diff, commit`;
     }
 
     for (const [snapName, modelName] of SNAPSHOTS) {
       it(`${snapName}.txt matches compiled.source of ${modelName}`, () => {
-        const compiled = getCompiled(
-          pair(modelName).jit,
-          `snapshot:${snapName}`,
-        );
+        const compiled = getCompiled({
+          entity: pair(modelName).jit,
+          label: `snapshot:${snapName}`,
+        });
         const file = path.join(SNAP_DIR, `${snapName}.txt`);
         if (process.env.UPDATE_SNAPSHOTS) {
           fs.writeFileSync(file, `${headerLine(snapName)}\n${compiled.source}`);
@@ -1761,33 +1959,34 @@ describe("JIT compiled item formatter", () => {
     const ineligibleModel = registry.getterWatcherTorture.model;
 
     it("compile:true compiles an eligible model", () => {
-      getCompiled(
-        new Entity(eligibleModel, { table: TABLE, compile: true }),
-        "config-on",
-      );
+      getCompiled({
+        entity: new Entity(eligibleModel, { table: TABLE, compile: true }),
+        label: "config-on",
+      });
     });
 
     it("compile omitted or false does not compile", () => {
-      expectNotCompiled(
-        new Entity(eligibleModel, { table: TABLE }),
-        "config-omitted",
-      );
-      expectNotCompiled(
-        new Entity(eligibleModel, { table: TABLE, compile: false }),
-        "config-false",
-      );
+      expectNotCompiled({
+        entity: new Entity(eligibleModel, { table: TABLE }),
+        label: "config-omitted",
+      });
+      expectNotCompiled({
+        entity: new Entity(eligibleModel, { table: TABLE, compile: false }),
+        label: "config-false",
+      });
     });
 
     it("compile:true with an INELIGIBLE model: null, no throw (ineligibility is not failure)", () => {
-      let entity;
-      expect(() => {
-        entity = new Entity(ineligibleModel, { table: TABLE, compile: true });
-      }).to.not.throw();
-      expectNotCompiled(entity, "config-on-ineligible");
+      // construction itself must not throw
+      const entity = new Entity(ineligibleModel, {
+        table: TABLE,
+        compile: true,
+      });
+      expectNotCompiled({ entity, label: "config-on-ineligible" });
     });
 
-    function deepListModel(depth) {
-      let items = { type: "string" };
+    function deepListModel(depth: number): ModelDefinition {
+      let items: AttributeDefinition = { type: "string" };
       for (let i = 0; i < depth; i++) items = { type: "list", items };
       return {
         model: { entity: "deep", service: "compilespec", version: "1" },
@@ -1801,9 +2000,10 @@ describe("JIT compiled item formatter", () => {
       };
     }
 
-    let codegenFailingDepth;
-    function findCodegenFailingDepth() {
-      if (codegenFailingDepth !== undefined) return codegenFailingDepth;
+    let codegenFailingDepth: number | null | undefined;
+    function findCodegenFailingDepth(): number {
+      if (codegenFailingDepth !== undefined && codegenFailingDepth !== null)
+        return codegenFailingDepth;
       codegenFailingDepth = null;
       for (const depth of [700, 850, 1000, 1200]) {
         let entity;
@@ -1825,19 +2025,18 @@ describe("JIT compiled item formatter", () => {
           "could not find a depth where construction succeeds but codegen overflows — adjust the probe depths",
         );
       }
-      return codegenFailingDepth;
+      const found: number = codegenFailingDepth;
+      return found;
     }
 
     it("fix #6: graceful compile:true falls back to interpreted for the same codegen-failing model", () => {
       const depth = findCodegenFailingDepth();
-      let entity;
-      expect(() => {
-        entity = new Entity(deepListModel(depth), {
-          table: TABLE,
-          compile: true,
-        });
-      }).to.not.throw();
-      expectNotCompiled(entity, "deep-list graceful");
+      // construction itself must not throw
+      const entity = new Entity(deepListModel(depth), {
+        table: TABLE,
+        compile: true,
+      });
+      expectNotCompiled({ entity, label: "deep-list graceful" });
       expect(
         entity.parse({ Attributes: { d: [] } }).data,
         "interpreted fallback formats",
@@ -1847,7 +2046,7 @@ describe("JIT compiled item formatter", () => {
     it("fix #8: schema.compiled is non-enumerable — JSON.stringify(schema) has no generated source", () => {
       const entity = new Entity(eligibleModel, { table: TABLE, compile: true });
       const schema = entity.model.schema;
-      getCompiled(entity, "fix8");
+      getCompiled({ entity, label: "fix8" });
       expect(
         Object.prototype.propertyIsEnumerable.call(schema, "compiled"),
       ).to.equal(false);
@@ -1855,7 +2054,7 @@ describe("JIT compiled item formatter", () => {
       const json = JSON.stringify(schema);
       expect(json).to.not.include("fromDocument");
       expect(json).to.not.include("sourceURL");
-      expect(schema.compiled.source).to.be.a("string");
+      expect(getCompiled({ entity, label: "fix8" }).source).to.be.a("string");
     });
 
     it("EC-51: environment without new Function (CSP-like): construct + fallback + supportsCompilation false", function () {
@@ -1911,7 +2110,7 @@ describe("JIT compiled item formatter", () => {
       const def = registry.containerTorture;
       const jit = new Entity(def.model, { table: TABLE, compile: true });
       const plain = new Entity(def.model, { table: TABLE });
-      const compiled = getCompiled(jit, "EC-54");
+      const compiled = getCompiled({ entity: jit, label: "EC-54" });
       const item = {
         s: "sv",
         n: 1,
@@ -1923,15 +2122,26 @@ describe("JIT compiled item formatter", () => {
       jit.setIdentifier("entity", "custom_e");
       jit.setIdentifier("version", "custom_v");
       const after = compiled.fromDocument(item, null);
-      expectSame(after, before, "EC-54 output unchanged after setIdentifier");
-      expectSame(after, interpret(plain, item, {}), "EC-54 parity");
-      expect(hasOwn(after, "custom_e"), "unmodeled → dropped").to.equal(false);
+      expectSame({
+        actual: after,
+        expected: before,
+        label: "EC-54 output unchanged after setIdentifier",
+      });
+      expectSame({
+        actual: after,
+        expected: interpret({ entity: plain, item, config: {} }),
+        label: "EC-54 parity",
+      });
+      expect(
+        hasOwn({ o: after, k: "custom_e" }),
+        "unmodeled → dropped",
+      ).to.equal(false);
     });
 
     it("identifier set to a MODELED field name: the attribute still formats (no compile-time pruning)", () => {
       const def = registry.containerTorture;
       const jit = new Entity(def.model, { table: TABLE, compile: true });
-      const compiled = getCompiled(jit, "EC-54b");
+      const compiled = getCompiled({ entity: jit, label: "EC-54b" });
       jit.setIdentifier("entity", "s");
       const out = compiled.fromDocument({ s: "still-here" }, null);
       expect(out).to.deep.equal({ s: "still-here" });
@@ -1939,7 +2149,7 @@ describe("JIT compiled item formatter", () => {
   });
 
   describe("P. interpreted invariants guarding codegen assumptions (pass today by design)", () => {
-    function badModel(attributes) {
+    function badModel(attributes: AttributeDefinitions): ModelDefinition {
       return {
         model: { entity: "bad", service: "compilespec", version: "1" },
         attributes,
@@ -1952,38 +2162,67 @@ describe("JIT compiled item formatter", () => {
       };
     }
 
-    function expectRejected(model, label) {
+    type ExpectRejectedOptions = {
+      model: ModelDefinition;
+      label: string;
+      expected?: string;
+    };
+
+    function expectRejected(options: ExpectRejectedOptions): ThrownError {
+      const { model, label, expected } = options;
       const err = captureError(() => new Entity(model, { table: TABLE }));
       expect(err, `${label} must be rejected at construction`).to.not.equal(
         null,
       );
-      expect(err.isElectroError, `${label}: expected an ElectroError`).to.equal(
-        true,
+      const compiling = captureError(
+        () => new Entity(model, { table: TABLE, compile: true }),
       );
-      expect(err.code, `${label}: InvalidAttributeDefinition`).to.equal(1008);
-      expect(err.message, `${label}: clear reserved-name message`).to.include(
-        "reserved",
-      );
+      expect(compiling, `${label} with compile:true`).to.not.equal(null);
+      if (err === null || compiling === null) {
+        throw new Error(`${label} must be rejected in both modes`);
+      }
+      expect(
+        compiling.message,
+        `${label}: same error with compile:true`,
+      ).to.equal(err.message);
+      if (expected) {
+        expect(err.code, label).to.equal(1008);
+        expect(err.message, label).to.include(expected);
+      }
+      return err;
     }
 
-    it("EC-13: models cannot declare attributes named/fielded as Object.prototype keys (construction throws)", () => {
+    it("EC-13: attributes named/fielded as Object.prototype keys are rejected exactly as before", () => {
       for (const bad of [
         "constructor",
         "toString",
         "hasOwnProperty",
         "valueOf",
       ]) {
-        expectRejected(
-          badModel({ id: { type: "string" }, [bad]: { type: "string" } }),
-          `attribute named "${bad}"`,
-        );
-        expectRejected(
-          badModel({
+        const err = expectRejected({
+          model: badModel({
+            id: { type: "string" },
+            [bad]: { type: "string" },
+          }),
+          label: `attribute named "${bad}"`,
+        });
+        expect(err).to.be.instanceOf(TypeError);
+        expectRejected({
+          model: badModel({
             id: { type: "string" },
             ok: { type: "string", field: bad },
           }),
-          `field "${bad}"`,
-        );
+          label: `field "${bad}"`,
+          expected: "Unique field property",
+        });
+        expectRejected({
+          model: badModel({
+            id: { type: "string" },
+            m: { type: "map", properties: { [bad]: { type: "string" } } },
+          }),
+          label: `nested attribute named "${bad}"`,
+          expected: "Unique field property",
+        });
       }
 
       const protoOk = new Entity(
@@ -1995,36 +2234,33 @@ describe("JIT compiled item formatter", () => {
       );
       expect(protoOk.model.schema.compiled).to.not.equal(null);
       expect(
-        protoOk.model.schema.compiled.fromDocument(
+        getCompiled({ entity: protoOk, label: "prototype" }).fromDocument(
           { id: "a", prototype: "p1" },
           null,
         ),
       ).to.deep.equal({ id: "a", prototype: "p1" });
-
-      expectRejected(
-        badModel({
-          id: { type: "string" },
-          m: { type: "map", properties: { toString: { type: "string" } } },
-        }),
-        `nested attribute named "toString"`,
-      );
     });
 
-    it("EC-13b: own-key __proto__ attribute (via defineProperty) and field:'__proto__' are rejected explicitly", () => {
+    it("EC-13b: own-key __proto__ attribute (via defineProperty) and field:'__proto__' are rejected exactly as before", () => {
       const attributes = { id: { type: "string" } };
       Object.defineProperty(attributes, "__proto__", {
         value: { type: "string" },
         enumerable: true,
         configurable: true,
       });
-      expectRejected(badModel(attributes), `own-key "__proto__" attribute`);
-      expectRejected(
-        badModel({
+      expectRejected({
+        model: badModel(attributes),
+        label: `own-key "__proto__" attribute`,
+        expected: "Unique field property",
+      });
+      expectRejected({
+        model: badModel({
           id: { type: "string" },
           ok: { type: "string", field: "__proto__" },
         }),
-        `field "__proto__"`,
-      );
+        label: `field "__proto__"`,
+        expected: "Unique field property",
+      });
     });
 
     it("adversarial models with weird-but-legal names construct (codegen input space)", () => {
@@ -2034,26 +2270,56 @@ describe("JIT compiled item formatter", () => {
   });
 });
 
-const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+// the own enumerable keys of a nested value in a formatted result
+function keysOf(value: unknown): string[] {
+  if (!isObject(value)) {
+    throw new Error(`expected an object, got ${String(value)}`);
+  }
+  return Object.keys(value);
+}
 
-const pairCache = new Map();
-function pair(name) {
+type HasOwnOptions = {
+  o: unknown;
+  k: PropertyKey;
+};
+
+function hasOwn(options: HasOwnOptions): boolean {
+  return Object.prototype.hasOwnProperty.call(options.o, options.k);
+}
+
+// the same model as an interpreted entity and as a compiled one
+type ModelPair = {
+  def: RegisteredModel;
+  plain: InternalEntity;
+  jit: InternalEntity;
+};
+
+const pairCache = new Map<string, ModelPair>();
+function pair(name: string): ModelPair {
   const def = registry[name];
   if (!def)
     throw new Error(
-      `model "${name}" is not in test/models/compile.models.js registry`,
+      `model "${name}" is not in test/models/compile.models.ts registry`,
     );
-  if (!pairCache.has(name)) {
-    pairCache.set(name, {
+  let cached = pairCache.get(name);
+  if (cached === undefined) {
+    cached = {
       def,
       plain: new Entity(def.model, { table: TABLE }),
       jit: new Entity(def.model, { table: TABLE, compile: true }),
-    });
+    };
+    pairCache.set(name, cached);
   }
-  return pairCache.get(name);
+  return cached;
 }
 
-function getCompiled(entity, label) {
+type GetCompiledOptions = {
+  entity: InternalEntity;
+  label: string;
+};
+
+function getCompiled(options: GetCompiledOptions): CompiledFormatter {
+  const { entity, label } = options;
   const compiled = entity.model.schema.compiled;
   if (compiled === null) {
     throw new Error(
@@ -2068,37 +2334,58 @@ function getCompiled(entity, label) {
   return compiled;
 }
 
-function expectNotCompiled(entity, label) {
+type ExpectNotCompiledOptions = {
+  entity: InternalEntity;
+  label: string;
+};
+
+function expectNotCompiled(options: ExpectNotCompiledOptions): void {
+  const { entity, label } = options;
   const compiled = entity.model.schema.compiled;
   expect(compiled, `[${label}] expected schema.compiled === null`).to.equal(
     null,
   );
 }
 
-function interpret(entity, item, config) {
-  const c = config || {};
+type InterpretOptions = {
+  entity: InternalEntity;
+  item: Item;
+  config?: RetrievalOptions;
+};
+
+function interpret(options: InterpretOptions): Item {
+  const { entity, item } = options;
+  const c = options.config || {};
   return entity.model.schema.formatItemForRetrieval(item, {
     ...c,
     _returnAttributesFilter: filterOf(c),
   });
 }
 
-function filterOf(config) {
-  if (!config || !config.attributes || config.attributes.length === 0)
-    return null;
-  return new Set(config.attributes);
+function filterOf(config?: RetrievalOptions): AttributeFilter {
+  if (!config || !config.attributes) return null;
+  const attributes = [...config.attributes];
+  if (attributes.length === 0) return null;
+  return new Set(attributes);
 }
 
-function captureError(fn) {
+function captureError(fn: () => unknown): ThrownError | null {
   try {
     fn();
   } catch (err) {
-    return err;
+    if (isThrownError(err)) return err;
+    throw new Error(`expected an Error to be thrown, got ${String(err)}`);
   }
   return null;
 }
 
-function kindOf(v) {
+type TypedArray = ArrayBufferView & ArrayLike<unknown>;
+
+function isTypedArray(v: unknown): v is TypedArray {
+  return ArrayBuffer.isView(v);
+}
+
+function kindOf(v: unknown): string {
   if (v === null) return "null";
   if (Array.isArray(v)) return "array";
   const t = typeof v;
@@ -2106,15 +2393,15 @@ function kindOf(v) {
   if (v instanceof Date) return "date";
   if (v instanceof Set) return "set";
   if (v instanceof Map) return "map";
-  if (ArrayBuffer.isView(v)) return "typedarray";
+  if (isTypedArray(v)) return "typedarray";
   return "object";
 }
 
-function show(v) {
+function show(v: unknown): string {
   try {
     if (typeof v === "bigint") return `${v}n`;
     if (v instanceof Set) return `Set(${JSON.stringify([...v])})`;
-    return JSON.stringify(v, (k, x) =>
+    return JSON.stringify(v, (k, x: unknown) =>
       x === undefined ? "«undefined»" : typeof x === "bigint" ? `${x}n` : x,
     );
   } catch (err) {
@@ -2122,7 +2409,16 @@ function show(v) {
   }
 }
 
-function deepDiff(a, b, at, out, depth) {
+type DeepDiffOptions = {
+  a: unknown;
+  b: unknown;
+  at: string;
+  out: string[];
+  depth: number;
+};
+
+function deepDiff(options: DeepDiffOptions): void {
+  const { a, b, at, out, depth } = options;
   if (out.length >= 5 || depth > 25) return;
   if (Object.is(a, b)) return;
   const ka = kindOf(a);
@@ -2131,139 +2427,195 @@ function deepDiff(a, b, at, out, depth) {
     out.push(`${at}: kind ${ka} !== ${kb} (${show(a)} vs ${show(b)})`);
     return;
   }
-  switch (ka) {
-    case "array": {
-      if (a.length !== b.length) {
-        out.push(
-          `${at}: array length ${a.length} !== ${b.length} (${show(
-            a,
-          )} vs ${show(b)})`,
-        );
-        return;
-      }
-      for (let i = 0; i < a.length; i++) {
-        const ha = hasOwn(a, i);
-        const hb = hasOwn(b, i);
-        if (ha !== hb) {
-          out.push(`${at}[${i}]: hole-ness differs (own ${ha} vs ${hb})`);
-          continue;
-        }
-        deepDiff(a[i], b[i], `${at}[${i}]`, out, depth + 1);
-      }
+  // both sides are the same kind from here on
+  if (Array.isArray(a) && Array.isArray(b)) {
+    const left: unknown[] = a;
+    const right: unknown[] = b;
+    if (left.length !== right.length) {
+      out.push(
+        `${at}: array length ${left.length} !== ${right.length} (${show(
+          a,
+        )} vs ${show(b)})`,
+      );
       return;
     }
-    case "typedarray": {
-      if (
-        Object.getPrototypeOf(a) !== Object.getPrototypeOf(b) ||
-        a.length !== b.length
-      ) {
-        out.push(`${at}: typed array shape differs`);
-        return;
+    for (let i = 0; i < left.length; i++) {
+      const ha = hasOwn({ o: left, k: i });
+      const hb = hasOwn({ o: right, k: i });
+      if (ha !== hb) {
+        out.push(`${at}[${i}]: hole-ness differs (own ${ha} vs ${hb})`);
+        continue;
       }
-      for (let i = 0; i < a.length; i++) {
-        if (!Object.is(a[i], b[i])) {
-          out.push(`${at}[${i}]: ${a[i]} !== ${b[i]}`);
-          return;
-        }
-      }
-      return;
+      deepDiff({
+        a: left[i],
+        b: right[i],
+        at: `${at}[${i}]`,
+        out,
+        depth: depth + 1,
+      });
     }
-    case "set": {
-      if (a.size !== b.size) {
-        out.push(`${at}: Set size ${a.size} !== ${b.size}`);
-        return;
-      }
-
-      const bs = [...b];
-      for (const m of a) {
-        const idx = bs.findIndex((x) => deepEquals(m, x));
-        if (idx === -1) {
-          out.push(`${at}: Set member ${show(m)} missing from other side`);
-          return;
-        }
-        bs.splice(idx, 1);
-      }
-      return;
-    }
-    case "map": {
-      if (a.size !== b.size) {
-        out.push(`${at}: Map size ${a.size} !== ${b.size}`);
-        return;
-      }
-      for (const [k, v] of a) {
-        if (!b.has(k)) {
-          out.push(`${at}: Map key ${show(k)} missing`);
-          return;
-        }
-        deepDiff(v, b.get(k), `${at}.get(${show(k)})`, out, depth + 1);
-      }
-      return;
-    }
-    case "date": {
-      if (a.getTime() !== b.getTime())
-        out.push(`${at}: Date ${a.toISOString()} !== ${b.toISOString()}`);
-      return;
-    }
-    case "object": {
-      const aKeys = Object.keys(a).sort();
-      const bKeys = Object.keys(b).sort();
-      if (JSON.stringify(aKeys) !== JSON.stringify(bKeys)) {
-        const missing = bKeys.filter((k) => !aKeys.includes(k));
-        const extra = aKeys.filter((k) => !bKeys.includes(k));
-        out.push(
-          `${at}: own-key sets differ (left-only: ${show(
-            extra,
-          )}, right-only: ${show(missing)})`,
-        );
-        return;
-      }
-      for (const k of aKeys) deepDiff(a[k], b[k], `${at}.${k}`, out, depth + 1);
-      return;
-    }
-    default:
-      out.push(`${at}: ${show(a)} !== ${show(b)}`);
+    return;
   }
+  if (a instanceof Date && b instanceof Date) {
+    if (a.getTime() !== b.getTime())
+      out.push(`${at}: Date ${a.toISOString()} !== ${b.toISOString()}`);
+    return;
+  }
+  if (a instanceof Set && b instanceof Set) {
+    const left: Set<unknown> = a;
+    const right: Set<unknown> = b;
+    if (left.size !== right.size) {
+      out.push(`${at}: Set size ${left.size} !== ${right.size}`);
+      return;
+    }
+
+    const bs = [...right];
+    for (const m of left) {
+      const idx = bs.findIndex((x) => deepEquals({ a: m, b: x }));
+      if (idx === -1) {
+        out.push(`${at}: Set member ${show(m)} missing from other side`);
+        return;
+      }
+      bs.splice(idx, 1);
+    }
+    return;
+  }
+  if (a instanceof Map && b instanceof Map) {
+    const left: Map<unknown, unknown> = a;
+    const right: Map<unknown, unknown> = b;
+    if (left.size !== right.size) {
+      out.push(`${at}: Map size ${left.size} !== ${right.size}`);
+      return;
+    }
+    for (const [k, v] of left) {
+      if (!right.has(k)) {
+        out.push(`${at}: Map key ${show(k)} missing`);
+        return;
+      }
+      deepDiff({
+        a: v,
+        b: right.get(k),
+        at: `${at}.get(${show(k)})`,
+        out,
+        depth: depth + 1,
+      });
+    }
+    return;
+  }
+  if (isTypedArray(a) && isTypedArray(b)) {
+    if (
+      Object.getPrototypeOf(a) !== Object.getPrototypeOf(b) ||
+      a.length !== b.length
+    ) {
+      out.push(`${at}: typed array shape differs`);
+      return;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (!Object.is(a[i], b[i])) {
+        out.push(`${at}[${i}]: ${a[i]} !== ${b[i]}`);
+        return;
+      }
+    }
+    return;
+  }
+  if (isObject(a) && isObject(b)) {
+    const aKeys = Object.keys(a).sort();
+    const bKeys = Object.keys(b).sort();
+    if (JSON.stringify(aKeys) !== JSON.stringify(bKeys)) {
+      const missing = bKeys.filter((k) => !aKeys.includes(k));
+      const extra = aKeys.filter((k) => !bKeys.includes(k));
+      out.push(
+        `${at}: own-key sets differ (left-only: ${show(
+          extra,
+        )}, right-only: ${show(missing)})`,
+      );
+      return;
+    }
+    for (const k of aKeys)
+      deepDiff({ a: a[k], b: b[k], at: `${at}.${k}`, out, depth: depth + 1 });
+    return;
+  }
+  out.push(`${at}: ${show(a)} !== ${show(b)}`);
 }
 
-function deepEquals(a, b) {
-  const out = [];
-  deepDiff(a, b, "$", out, 0);
+type DeepEqualsOptions = {
+  a: unknown;
+  b: unknown;
+};
+
+function deepEquals(options: DeepEqualsOptions): boolean {
+  const out: string[] = [];
+  deepDiff({ a: options.a, b: options.b, at: "$", out, depth: 0 });
   return out.length === 0;
 }
 
-function expectSame(actual, expected, label) {
-  const out = [];
-  deepDiff(actual, expected, "$", out, 0);
+type ExpectSameOptions = {
+  actual: unknown;
+  expected: unknown;
+  label: string;
+};
+
+function expectSame(options: ExpectSameOptions): void {
+  const { actual, expected, label } = options;
+  const out: string[] = [];
+  deepDiff({ a: actual, b: expected, at: "$", out, depth: 0 });
   expect(
     out,
     `[${label}] compiled vs expected diffs:\n  ${out.join("\n  ")}`,
   ).to.deep.equal([]);
 }
 
-function expectParity(name, item, config, label) {
+type ExpectParityOptions = {
+  name: string;
+  item: Item;
+  config?: RetrievalOptions;
+  label: string;
+};
+
+type ExpectParityResult = {
+  oracle: Item;
+  actual: Item;
+};
+
+function expectParity(options: ExpectParityOptions): ExpectParityResult {
+  const { name, item, config, label } = options;
   const p = pair(name);
-  const compiled = getCompiled(p.jit, label);
-  const oracle = interpret(p.plain, item, config);
+  const compiled = getCompiled({ entity: p.jit, label });
+  const oracle = interpret({ entity: p.plain, item, config });
   const actual = compiled.fromDocument(item, filterOf(config));
-  expectSame(actual, oracle, label);
+  expectSame({ actual, expected: oracle, label });
   return { oracle, actual };
 }
 
-function expectThrowParity(name, item, label) {
+type ExpectThrowParityOptions = {
+  name: string;
+  item: Item;
+  label: string;
+};
+
+type ExpectThrowParityResult = {
+  iErr: ThrownError;
+  cErr: ThrownError;
+};
+
+function expectThrowParity(
+  options: ExpectThrowParityOptions,
+): ExpectThrowParityResult {
+  const { name, item, label } = options;
   const p = pair(name);
-  const compiled = getCompiled(p.jit, label);
-  const iErr = captureError(() => interpret(p.plain, item, {}));
+  const compiled = getCompiled({ entity: p.jit, label });
+  const iErr = captureError(() =>
+    interpret({ entity: p.plain, item, config: {} }),
+  );
   const cErr = captureError(() => compiled.fromDocument(item, null));
-  expect(
-    iErr,
-    `[${label}] interpreted path was expected to throw`,
-  ).to.not.equal(null);
-  expect(
-    cErr,
-    `[${label}] compiled path was expected to throw (interpreted threw: ${
-      iErr && iErr.message
-    })`,
-  ).to.not.equal(null);
+  if (iErr === null) {
+    throw new Error(`[${label}] interpreted path was expected to throw`);
+  }
+  if (cErr === null) {
+    throw new Error(
+      `[${label}] compiled path was expected to throw (interpreted threw: ${iErr.message})`,
+    );
+  }
   expect(cErr.message, `[${label}] thrown message parity`).to.equal(
     iErr.message,
   );
@@ -2274,25 +2626,42 @@ function expectThrowParity(name, item, label) {
   return { iErr, cErr };
 }
 
-function mockClient(responses) {
-  const calls = [];
-  const client = c.v2Methods.reduce((cl, method) => {
-    cl[method] = (params) => {
-      calls.push({ method, params });
-      const body =
-        responses && responses[method] ? responses[method](params) : {};
-      return { promise: () => Promise.resolve(body) };
-    };
-    return cl;
-  }, {});
-  client.createSet = (list) => {
-    const arr = [].concat(list);
-    return new DynamoDBSet(arr, typeof arr[0]);
+type ClientResponder = (params: Item) => Item;
+type ClientCall = { method: ClientMethodName; params: Item };
+type MockClient = { client: DocumentClientDouble; calls: ClientCall[] };
+
+function mockClient(
+  responses?: Partial<Record<ClientMethodName, ClientResponder>>,
+): MockClient {
+  const calls: ClientCall[] = [];
+  const respond = (method: ClientMethodName) => (params: Item) => {
+    calls.push({ method, params });
+    const responder = responses && responses[method];
+    const body = responder ? responder(params) : {};
+    return { promise: () => Promise.resolve(body) };
+  };
+  const client: DocumentClientDouble = {
+    get: respond("get"),
+    put: respond("put"),
+    update: respond("update"),
+    delete: respond("delete"),
+    batchWrite: respond("batchWrite"),
+    batchGet: respond("batchGet"),
+    scan: respond("scan"),
+    query: respond("query"),
+    transactWrite: respond("transactWrite"),
+    transactGet: respond("transactGet"),
+    createSet: (list: unknown) => {
+      const arr: unknown[] = Array.isArray(list) ? list : [list];
+      return new DynamoDBSet(arr, typeof arr[0]);
+    },
   };
   return { client, calls };
 }
 
-function mulberry32(seed) {
+type Random = () => number;
+
+function mulberry32(seed: number): Random {
   let s = seed >>> 0;
   return function () {
     s = (s + 0x6d2b79f5) >>> 0;
@@ -2302,4 +2671,13 @@ function mulberry32(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-const pick = (rng, arr) => arr[Math.floor(rng() * arr.length)];
+
+type PickOptions<T> = {
+  rng: Random;
+  arr: readonly T[];
+};
+
+function pick<T>(options: PickOptions<T>): T {
+  const { rng, arr } = options;
+  return arr[Math.floor(rng() * arr.length)];
+}

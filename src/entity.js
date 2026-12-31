@@ -61,7 +61,7 @@ class Entity {
     this.version = EntityVersions.v1;
     this.model = this._parseModel(model, this.config);
     if (this.config.compile === true) {
-      this.model.schema.compileRetrievalFormatters();
+      this.model.schema.compileRetrievalFormatters(this.model.entity);
     }
     /** start beta/v1 condition **/
     this.config.table = config.table || model.table;
@@ -1072,9 +1072,10 @@ class Entity {
     if (item === undefined || item === null) {
       return null;
     }
-    const config = this._normalizeExecutionOptions({
-      provided: [{ ignoreOwnership: true }, options || {}],
-    });
+    const config = {
+      ignoreOwnership: true,
+      ...(options || {}),
+    };
     return this.formatResponse(item, TableIndex, config);
   }
 
@@ -2029,6 +2030,7 @@ class Entity {
       return config;
     }, config);
 
+    // built once per request for the compiled formatter instead of once per item
     const returnAttributes = new Set(normalized.attributes);
     normalized._returnAttributesFilter =
       returnAttributes.size > 0 ? returnAttributes : null;

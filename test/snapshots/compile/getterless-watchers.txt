@@ -1,43 +1,83 @@
 # compiled.source snapshot: getterless-watchers — regenerate with UPDATE_SNAPSHOTS=1 npx mocha test/offline.compile.spec.js, review the diff, commit
 "use strict";
-return function fromDocument(item, filter) {
+return function format(item, keys, ops, filter) {
+  var names = h[0];
+  var length = keys.length;
+  var stored = new Array(length);
+  for (var i = 0; i < length; i++) stored[i] = item[keys[i]];
   var out = {};
-  var v0 = item["id"];
-  if (v0 !== undefined && (filter == null || filter.has("id"))) out["id"] = unformat[0](v0);
-  var v1 = item["a"];
-  if (v1 !== undefined && (filter == null || filter.has("a"))) out["a"] = v1;
-  var v2 = item["b"];
-  if (v2 !== undefined && (filter == null || filter.has("b"))) out["b"] = v2;
-  var v3 = item["wS"];
-  if (v3 !== undefined && (filter == null || filter.has("wS"))) out["wS"] = v3;
-  var v4 = item["wL"];
-  if (v4 !== undefined && (filter == null || filter.has("wL"))) out["wL"] = v4;
-  var v5 = item["wM"];
-  if (v5 !== undefined && (filter == null || filter.has("wM"))) {
-    var r6 = {};
-    var v7 = v5["x"];
-    if (v7 !== undefined) r6["x"] = v7;
-    out["wM"] = r6;
+  for (i = 0; i < length; i++) {
+    var op = ops[i];
+    if (op === -1) continue;
+    var value = stored[i];
+    switch (op) {
+      case 0: {
+        var u0 = h[1](value);
+        value = u0;
+        break;
+      }
+      case 4: {
+        var r1;
+        if (value === undefined) {
+          r1 = [];
+        } else {
+          var l2 = h[2](value);
+          r1 = l2;
+        }
+        value = r1;
+        break;
+      }
+      case 5: {
+        var r3 = undefined;
+        if (value !== undefined) {
+          var m4 = {};
+          if (value["x"] !== undefined) {
+            var c5 = value["x"];
+            m4["x"] = c5;
+          }
+          r3 = m4;
+        }
+        value = r3;
+        break;
+      }
+      case 6: {
+        var s6 = h[3](value);
+        value = s6;
+        break;
+      }
+      case 10: {
+        var r7;
+        if (value === undefined) {
+          r7 = [];
+        } else {
+          var l8 = h[2](value);
+          r7 = l8;
+        }
+        value = r7;
+        break;
+      }
+      case 11: {
+        var r9 = undefined;
+        if (value !== undefined) {
+          var m10 = {};
+          if (value["x"] !== undefined) {
+            var c11 = value["x"];
+            m10["x"] = c11;
+          }
+          r9 = m10;
+        }
+        value = r9;
+        break;
+      }
+      case 12: {
+        var s12 = h[3](value);
+        value = s12;
+        break;
+      }
+    }
+    var name = names[op];
+    if (filter === null || filter.has(name)) out[name] = value;
   }
-  var v8 = item["wSet"];
-  if (v8 !== undefined && (filter == null || filter.has("wSet"))) out["wSet"] = fromSet(v8);
-  var v9 = item["wAny"];
-  if (v9 !== undefined && (filter == null || filter.has("wAny"))) out["wAny"] = v9;
-  var v10 = item["wMulti"];
-  if (v10 !== undefined && (filter == null || filter.has("wMulti"))) out["wMulti"] = v10;
-  var v11 = item["wStar"];
-  if (v11 !== undefined && (filter == null || filter.has("wStar"))) out["wStar"] = v11;
-  var v12 = item["wStarL"];
-  if (v12 !== undefined && (filter == null || filter.has("wStarL"))) out["wStarL"] = v12;
-  var v13 = item["wStarM"];
-  if (v13 !== undefined && (filter == null || filter.has("wStarM"))) {
-    var r14 = {};
-    var v15 = v13["x"];
-    if (v15 !== undefined) r14["x"] = v15;
-    out["wStarM"] = r14;
-  }
-  var v16 = item["wStarSet"];
-  if (v16 !== undefined && (filter == null || filter.has("wStarSet"))) out["wStarSet"] = fromSet(v16);
   return out;
 };
-//# sourceURL=electrodb-jit-format.js
+//# sourceURL=electrodb-compiled-format-w-generic.js
