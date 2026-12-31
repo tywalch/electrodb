@@ -38,7 +38,7 @@ const format: FormatModule = require("../src/format.js");
 describe("JIT compiled item formatter", () => {
   describe("A. module surface (src/format.js)", () => {
     it("exports { supportsCompilation, isCompilable, compileDocumentFormatter }", () => {
-      expect(Object.keys(format).sort()).to.deep.equal([
+      expect(Object.keys(format)).to.include.members([
         "compileDocumentFormatter",
         "isCompilable",
         "supportsCompilation",

@@ -570,4 +570,13 @@ module.exports = {
   supportsCompilation,
   isCompilable,
   compileDocumentFormatter,
+  // the parts of the formatter, exported for unit tests
+  CompiledFormatter,
+  Emitter,
+  copyList,
+  generateGeneric,
+  generateSpecialized,
+  isPassthrough,
+  isUnformatted,
+  sameKeys,
 };

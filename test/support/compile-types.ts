@@ -101,28 +101,133 @@ export interface RetrievalOptions {
   [option: string]: unknown;
 }
 
+/** `Attribute` in src/schema.js, as far as the formatter reads it. */
+export interface InternalAttribute {
+  name: string;
+  field: string;
+  type: string;
+  hidden: boolean;
+  required: boolean;
+  default: unknown;
+  isRoot: boolean;
+  isKeyField: boolean;
+  items?: InternalAttribute;
+  properties?: { attributes: Record<string, InternalAttribute> };
+  hasMutationHandler(method: string): boolean;
+}
+
+/** What the formatter does with one modeled field of a stored item. */
+export interface FormatOperation {
+  field: string;
+  name: string;
+  // undefined when the traverser has no attribute for the name
+  attribute: InternalAttribute | undefined;
+  hidden: boolean;
+}
+
+export type SpecializedFormat = (
+  item: Item,
+  filter: AttributeFilter,
+  mask: boolean[] | null,
+) => Item;
+
+export type GenericFormat = (
+  item: Item,
+  keys: string[],
+  ops: number[],
+  filter: AttributeFilter,
+) => Item;
+
 /** One remembered key order of a stored item. */
 export interface FormatterLayout {
   keys: string[];
+  // `ops[i]` is the index of the operation for `keys[i]`, or -1 when unmodeled
   ops: number[];
   uses: number;
+  // formatted by the interpreted formatter instead of generated code
   interpreted: boolean;
-  format:
-    | ((item: Item, filter: AttributeFilter, mask: boolean[]) => Item)
-    | null;
+  // never specialized: always formatted by the generic function
+  generic: boolean;
+  format: SpecializedFormat | null;
   source: string | null;
+  // the attributes `format` returns, in order
+  names: string[] | null;
+  // the filter `mask` was built for
+  filter: AttributeFilter;
+  mask: boolean[] | null;
+}
+
+/** A node of the trie in which `CompiledFormatter` remembers layouts. */
+export interface LayoutNode {
+  key: string | null;
+  child: LayoutNode | null;
+  alt: LayoutNode | null;
+  layout: FormatterLayout | null;
 }
 
 /** `CompiledFormatter` in src/format.js. */
 export interface CompiledFormatter {
+  schema: InternalSchema;
+  label: string;
   source: string;
+  generic: GenericFormat;
+  operations: FormatOperation[];
+  operationByField: Map<string, number>;
   specializeAfter: number;
   maxSpecialized: number;
   maxLayouts: number;
+  layouts: LayoutNode;
   layoutCount: number;
   specializedCount: number;
+  // the layout of the item formatted last
+  recent: FormatterLayout | null;
+  resolve(keys: string[]): FormatterLayout;
   layout(keys: string[]): FormatterLayout;
-  fromDocument(item: Item, filter: AttributeFilter): Item;
+  specialize(layout: FormatterLayout): boolean;
+  fromDocument(item: Item | undefined, filter: AttributeFilter): Item;
+}
+
+export interface CompiledFormatterConstructor {
+  new (schema: InternalSchema, label?: string): CompiledFormatter;
+}
+
+export interface EmittedValue {
+  expr: string;
+  maybeUndefined: boolean;
+}
+
+export interface CompiledSource<Format> {
+  source: string;
+  format: Format;
+}
+
+/** `Emitter` in src/format.js: collects generated statements and helpers. */
+export interface Emitter {
+  helpers: unknown[];
+  lines: string[];
+  counter: number;
+  next(prefix: string): string;
+  push(indent: number, text: string): void;
+  helper(value: unknown): string;
+  value(
+    attribute: InternalAttribute,
+    source: string,
+    indent: number,
+    defined: boolean,
+  ): EmittedValue;
+  root(
+    operation: FormatOperation,
+    source: string,
+    indent: number,
+  ): string | null;
+  compile(
+    parameters: string,
+    label: string,
+  ): CompiledSource<(...values: unknown[]) => unknown>;
+}
+
+export interface EmitterConstructor {
+  new (): Emitter;
 }
 
 /** `Schema` in src/schema.js. */
@@ -130,7 +235,11 @@ export interface InternalSchema {
   compiled: CompiledFormatter | null;
   compileRetrievalFormatters(label: string): CompiledFormatter;
   formatItemForRetrieval(item: Item, config: RetrievalOptions): Item;
-  attributes: Record<string, object>;
+  attributes: Record<string, InternalAttribute>;
+  // stored field name -> attribute name
+  translationForRetrieval: Record<string, string>;
+  hiddenAttributes: Set<string>;
+  getAttribute(path: string): InternalAttribute | undefined;
   traverser: { getAll(): Iterator<unknown> };
   _formatItemForRetrievalInterpreted(
     item: Item,
@@ -235,6 +344,21 @@ export interface FormatModule {
     schema: InternalSchema,
     label?: string,
   ): CompiledFormatter | null;
+  CompiledFormatter: CompiledFormatterConstructor;
+  Emitter: EmitterConstructor;
+  copyList(values: unknown): unknown[];
+  sameKeys(a: readonly string[], b: readonly string[]): boolean;
+  isUnformatted(attribute: InternalAttribute): boolean;
+  isPassthrough(attribute: InternalAttribute): boolean;
+  generateGeneric(
+    operations: FormatOperation[],
+    label: string,
+  ): CompiledSource<GenericFormat>;
+  generateSpecialized(
+    operations: FormatOperation[],
+    layout: Pick<FormatterLayout, "keys" | "ops">,
+    label: string,
+  ): CompiledSource<SpecializedFormat> & { names: string[] };
 }
 
 export function isObject(value: unknown): value is Record<string, unknown> {
